@@ -26,7 +26,7 @@ jobs:
 
       - name: Write AndroidManifest
         run: |
-          NS="http://android.com"
+          NS="http:""//schemas.android.com""/apk/res/android"
           printf '<?xml version="1.0" encoding="utf-8"?>\n' > app/src/main/AndroidManifest.xml
           printf '<manifest xmlns:android="%s">\n' "$NS" >> app/src/main/AndroidManifest.xml
           printf '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n' >> app/src/main/AndroidManifest.xml
