@@ -403,10 +403,9 @@ fun TaskTrackerApp() {
             )
         }
     ) { innerPadding ->
-        val todayTasks = remember(allTasks, todayTaskIds, skippedTodayIds) {
-            allTasks.filter { it.id in todayTaskIds && it.id !in skippedTodayIds }
+        val todayTasks = remember(allTasks, todayTaskIds) {
+            allTasks.filter { it.id in todayTaskIds }
         }
-        val groupedTasks = remember(todayTasks) { todayTasks.groupBy { it.group } }
 
         LazyColumn(
             modifier = Modifier
@@ -416,41 +415,43 @@ fun TaskTrackerApp() {
             verticalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(vertical = 12.dp)
         ) {
-            groupedTasks.forEach { (groupName, groupItems) ->
-                item(key = "header_$groupName") {
-                    Text(
-                        text = groupName,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(top = 6.dp)
-                    )
-                }
-                items(groupItems, key = { it.id }) { task ->
-                    val isDaily = task.group.equals(DAILY_GROUP_NAME, ignoreCase = true)
-                    val timerRemainingMs = task.timerEndAt - nowMillis
-                    val isTimerRunning = task.timerEndAt > 0L && timerRemainingMs > 0L
+            items(todayTasks, key = { it.id }) { task ->
+                val isDaily = task.group.equals(DAILY_GROUP_NAME, ignoreCase = true)
+                val isSkipped = task.id in skippedTodayIds
 
-                    val cooldownRemainingMs = (task.lastCompletedAt + DAILY_COOLDOWN_MS) - nowMillis
-                    val onCooldown = isDaily && task.lastCompletedAt > 0L && cooldownRemainingMs > 0L
-                    val isDone = if (isDaily) onCooldown else task.isCompleted
+                val timerRemainingMs = task.timerEndAt - nowMillis
+                val isTimerRunning = task.timerEndAt > 0L && timerRemainingMs > 0L
 
-                    val timerText = if (isTimerRunning) {
+                val cooldownRemainingMs = (task.lastCompletedAt + DAILY_COOLDOWN_MS) - nowMillis
+                val onCooldown = isDaily && task.lastCompletedAt > 0L && cooldownRemainingMs > 0L
+                val isDone = if (isDaily) onCooldown else task.isCompleted
+
+                val activeTimerText = when {
+                    isTimerRunning -> {
                         val totalSec = (timerRemainingMs / 1000L).coerceAtLeast(0L)
                         "%02d:%02d".format(totalSec / 60, totalSec % 60)
-                    } else null
+                    }
+                    onCooldown -> {
+                        val totalSec = (cooldownRemainingMs / 1000L).coerceAtLeast(0L)
+                        "%02d:%02d".format(totalSec / 60, totalSec % 60)
+                    }
+                    else -> null
+                }
 
-                    TaskCard(
-                        title = task.title,
-                        isDone = isDone,
-                        isTimerRunning = isTimerRunning,
-                        timerText = timerText,
-                        isDaily = isDaily,
-                        onClick = {
+                TaskCard(
+                    title = task.title,
+                    rewardRub = task.rewardRub,
+                    isDone = isDone,
+                    isSkipped = isSkipped,
+                    isTimerRunning = isTimerRunning,
+                    onCooldown = onCooldown,
+                    timerText = activeTimerText,
+                    onClick = {
+                        if (!isSkipped) {
                             if (isDone || isTimerRunning) taskForUndo = task else taskForAction = task
                         }
-                    )
-                }
+                    }
+                )
             }
         }
         // --- Диалог при нажатии на название НЕВЫПОЛНЕННОГО задания ---
