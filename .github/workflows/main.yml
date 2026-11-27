@@ -24,7 +24,7 @@ jobs:
         with:
           gradle-version: '8.4'
 
-            - name: Generate AndroidManifest
+      - name: Generate AndroidManifest
         run: |
           A="http"
           B="://android.com"
@@ -54,7 +54,6 @@ jobs:
               </application>
           </manifest>
           EOF
-
 
       - name: Build Debug APK
         run: gradle assembleDebug
