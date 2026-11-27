@@ -24,10 +24,39 @@ jobs:
         with:
           gradle-version: '8.4'
 
+      - name: Generate AndroidManifest
+        run: |
+          P1="http://"
+          P2="schemas.android.com"
+          P3="/apk/res/android"
+          cat << EOF > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="${P1}${P2}${P3}">
+              <application
+                  android:allowBackup="true"
+                  android:label="Daily Tasks"
+                  android:supportsRtl="true"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
       - name: Build Debug APK
         run: gradle assembleDebug
 
       - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
         uses: actions/upload-artifact@v4
         with:
           name: app-debug
