@@ -24,36 +24,24 @@ jobs:
         with:
           gradle-version: '8.4'
 
-      - name: Generate AndroidManifest
+      - name: Write AndroidManifest
         run: |
-          A="http"
-          B="://android.com"
-          C="apk/res"
-          D="android"
-          NS="${A}://${B}/${C}/${D}"
-          cat << EOF > app/src/main/AndroidManifest.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="$NS">
-              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-              <uses-permission android:name="android.permission.VIBRATE" />
-              <application
-                  android:allowBackup="true"
-                  android:label="Daily Tasks"
-                  android:supportsRtl="true"
-                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
-                  <activity
-                      android:name=".MainActivity"
-                      android:exported="true">
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN" />
-                          <category android:name="android.intent.category.LAUNCHER" />
-                      </intent-filter>
-                  </activity>
-                  <receiver android:name=".TimerReceiver" android:exported="false" />
-                  <receiver android:name=".DailyReportReceiver" android:exported="false" />
-              </application>
-          </manifest>
-          EOF
+          NS="http://android.com"
+          printf '<?xml version="1.0" encoding="utf-8"?>\n' > app/src/main/AndroidManifest.xml
+          printf '<manifest xmlns:android="%s">\n' "$NS" >> app/src/main/AndroidManifest.xml
+          printf '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n' >> app/src/main/AndroidManifest.xml
+          printf '    <uses-permission android:name="android.permission.VIBRATE" />\n' >> app/src/main/AndroidManifest.xml
+          printf '    <application android:allowBackup="true" android:label="Daily Tasks" android:supportsRtl="true" android:theme="@android:style/Theme.Material.Light.NoActionBar">\n' >> app/src/main/AndroidManifest.xml
+          printf '        <activity android:name=".MainActivity" android:exported="true">\n' >> app/src/main/AndroidManifest.xml
+          printf '            <intent-filter>\n' >> app/src/main/AndroidManifest.xml
+          printf '                <action android:name="android.intent.action.MAIN" />\n' >> app/src/main/AndroidManifest.xml
+          printf '                <category android:name="android.intent.category.LAUNCHER" />\n' >> app/src/main/AndroidManifest.xml
+          printf '            </intent-filter>\n' >> app/src/main/AndroidManifest.xml
+          printf '        </activity>\n' >> app/src/main/AndroidManifest.xml
+          printf '        <receiver android:name=".TimerReceiver" android:exported="false" />\n' >> app/src/main/AndroidManifest.xml
+          printf '        <receiver android:name=".DailyReportReceiver" android:exported="false" />\n' >> app/src/main/AndroidManifest.xml
+          printf '    </application>\n' >> app/src/main/AndroidManifest.xml
+          printf '</manifest>\n' >> app/src/main/AndroidManifest.xml
 
       - name: Build Debug APK
         run: gradle assembleDebug
