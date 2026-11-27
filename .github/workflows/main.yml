@@ -26,12 +26,14 @@ jobs:
 
       - name: Generate AndroidManifest
         run: |
-          P1="http://"
-          P2="://android.com"
-          P3="/apk/res/android"
+          A="http"
+          B="schemas.android.com"
+          C="apk/res"
+          D="android"
+          NS="${A}://${B}/${C}/${D}"
           cat << EOF > app/src/main/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="${P1}${P2}${P3}">
+          <manifest xmlns:android="$NS">
               <application
                   android:allowBackup="true"
                   android:label="Daily Tasks"
