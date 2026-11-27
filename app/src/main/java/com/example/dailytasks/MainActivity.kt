@@ -1,4 +1,4 @@
-package com.example.dailytasks // Замените на имя вашего пакета
+package com.example.dailytasks
 
 import android.Manifest
 import android.app.AlarmManager
@@ -24,8 +24,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
@@ -45,24 +45,23 @@ import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.*
 
-enum class TaskGroup(val title: String) {
-    DAILY("Повседневные"),
-    REGULAR("Обычные")
-}
-
 data class TaskItem(
-    val id: String = UUID.randomUUID().toString(),
+    val id: String,
+    val group: String,
     val title: String,
+    val description: String,
     val rewardRub: Int,
-    val group: TaskGroup,
+    val timerMinutes: Int? = null, // 5-й параметр: таймер в минутах
+    val timerEndAt: Long = 0L,     // Время окончания отсчёта (мс)
     val isCompleted: Boolean = false,
-    val cooldownMinutes: Int = 60,
     val lastCompletedAt: Long = 0L
 )
 
-const val REPORT_CHANNEL_ID = "daily_rub_report_sound_v1"
+const val DAILY_GROUP_NAME = "Повседневные"
+const val DAILY_COOLDOWN_MS = 30 * 60_000L // Повседневное задание вновь активно через 30 минут
+const val REPORT_CHANNEL_ID = "daily_rub_report_channel_v4"
 const val REPORT_NOTIFICATION_ID = 1001
-const val PREFS_NAME = "task_tracker_rub_prefs"
+const val PREFS_NAME = "dailytasks_rub_prefs_v4"
 
 class DailyReportReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
@@ -73,54 +72,77 @@ class DailyReportReceiver : BroadcastReceiver() {
             prefs.getInt("earned_today_rub", 0)
         } else 0
 
-        showLoudNotification(context, earnedToday)
+        val title = intent?.getStringExtra("notif_title") ?: "Итоги дня"
+        val text = intent?.getStringExtra("notif_text") ?: "Сегодня заработано: $earnedToday ₽"
+        val notifId = intent?.getIntExtra("notif_id", REPORT_NOTIFICATION_ID) ?: REPORT_NOTIFICATION_ID
 
-        if (prefs.getBoolean("report_enabled", true)) {
+        showLoudNotification(context, notifId, title, text)
+
+        if (notifId == REPORT_NOTIFICATION_ID && prefs.getBoolean("report_enabled", true)) {
             val hour = prefs.getInt("report_hour", 21)
             val minute = prefs.getInt("report_minute", 0)
             scheduleDailyReport(context, hour, minute, true)
         }
     }
+}
 
-    private fun showLoudNotification(context: Context, earnedRub: Int) {
-        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+fun showLoudNotification(context: Context, notifId: Int, title: String, text: String) {
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val audioAttr = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build()
-            val channel = NotificationChannel(
-                REPORT_CHANNEL_ID,
-                "Ежедневный отчёт (₽)",
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = "Звуковой отчёт о заработанных рублях за день"
-                enableVibration(true)
-                setSound(soundUri, audioAttr)
-            }
-            manager.createNotificationChannel(channel)
-        }
-
-        val openIntent = Intent(context, MainActivity::class.java)
-        val pendingIntent = PendingIntent.getActivity(
-            context, 0, openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val notification = NotificationCompat.Builder(context, REPORT_CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("Ежедневный отчёт")
-            .setContentText("Заработано за сегодня: $earnedRub ₽")
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
-            .setSound(soundUri)
-            .setAutoCancel(true)
-            .setContentIntent(pendingIntent)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val audioAttr = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
+        val channel = NotificationChannel(
+            REPORT_CHANNEL_ID,
+            "Уведомления и отчёты (₽)",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "Звуковые отчёты и сигналы таймера заданий"
+            enableVibration(true)
+            setSound(soundUri, audioAttr)
+        }
+        manager.createNotificationChannel(channel)
+    }
 
-        manager.notify(REPORT_NOTIFICATION_ID, notification)
+    val openIntent = Intent(context, MainActivity::class.java)
+    val pendingIntent = PendingIntent.getActivity(
+        context, notifId, openIntent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
+
+    val notification = NotificationCompat.Builder(context, REPORT_CHANNEL_ID)
+        .setSmallIcon(android.R.drawable.ic_dialog_info)
+        .setContentTitle(title)
+        .setContentText(text)
+        .setPriority(NotificationCompat.PRIORITY_HIGH)
+        .setDefaults(NotificationCompat.DEFAULT_ALL)
+        .setSound(soundUri)
+        .setAutoCancel(true)
+        .setContentIntent(pendingIntent)
+        .build()
+
+    manager.notify(notifId, notification)
+}
+
+fun scheduleTaskTimerAlarm(context: Context, task: TaskItem, endAtMillis: Long) {
+    val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+    val reqCode = task.id.hashCode()
+    val intent = Intent(context, DailyReportReceiver::class.java).apply {
+        putExtra("notif_id", reqCode)
+        putExtra("notif_title", "Время вышло: ${task.title}")
+        putExtra("notif_text", "Прошло ${task.timerMinutes ?: 0} мин. Начислено +${task.rewardRub} ₽")
+    }
+    val pendingIntent = PendingIntent.getBroadcast(
+        context, reqCode, intent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
+    if (endAtMillis <= 0L) {
+        alarmManager.cancel(pendingIntent)
+    } else {
+        alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, endAtMillis, pendingIntent)
     }
 }
 
@@ -191,38 +213,101 @@ fun TaskTrackerApp() {
         }
     }
 
-    var totalBalanceRub by remember { mutableIntStateOf(prefs.getInt("total_balance_rub", 0)) }
     val todayKey = remember { SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date()) }
+    var totalBalanceRub by remember { mutableIntStateOf(prefs.getInt("total_balance_rub", 0)) }
     var earnedTodayRub by remember {
         val savedDate = prefs.getString("earned_date", "")
         mutableIntStateOf(if (savedDate == todayKey) prefs.getInt("earned_today_rub", 0) else 0)
     }
 
-    var tasks by remember { mutableStateOf(loadTasks(prefs)) }
+    var allTasks by remember { mutableStateOf(loadOrInitAllTasks(context, prefs)) }
+    var todayTaskIds by remember {
+        mutableStateOf(getOrGenerateTodayTaskIds(prefs, todayKey, allTasks))
+    }
+    var skippedTodayIds by remember {
+        mutableStateOf(prefs.getStringSet("skipped_$todayKey", emptySet())?.toSet() ?: emptySet())
+    }
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(1000L)
-            nowMillis = System.currentTimeMillis()
-        }
-    }
-
-    var taskForUndo by remember { mutableStateOf<TaskItem?>(null) }
-    var showAddDialog by remember { mutableStateOf(false) }
-    var showServiceMenu by remember { mutableStateOf(false) }
-    var showReportDialog by remember { mutableStateOf(false) }
-
-    fun saveAll(newBalance: Int, newToday: Int, newTasks: List<TaskItem>) {
+    fun saveAll(newBalance: Int, newToday: Int, updatedAllTasks: List<TaskItem>) {
         totalBalanceRub = newBalance
         earnedTodayRub = newToday
-        tasks = newTasks
+        allTasks = updatedAllTasks
         prefs.edit()
             .putInt("total_balance_rub", newBalance)
             .putInt("earned_today_rub", newToday)
             .putString("earned_date", todayKey)
             .apply()
-        saveTasks(prefs, newTasks)
+        saveAllTasks(prefs, updatedAllTasks)
+    }
+
+    // Ежесекундное обновление таймеров и автозавершение по истечении времени
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000L)
+            val current = System.currentTimeMillis()
+            nowMillis = current
+
+            val finishedTimers = allTasks.filter {
+                it.id in todayTaskIds && it.timerEndAt > 0L && current >= it.timerEndAt
+            }
+            if (finishedTimers.isNotEmpty()) {
+                val addedRub = finishedTimers.sumOf { it.rewardRub }
+                val updated = allTasks.map { task ->
+                    if (task.id in todayTaskIds && task.timerEndAt > 0L && current >= task.timerEndAt) {
+                        val isDaily = task.group.equals(DAILY_GROUP_NAME, ignoreCase = true)
+                        if (isDaily) {
+                            task.copy(timerEndAt = 0L, lastCompletedAt = current)
+                        } else {
+                            task.copy(timerEndAt = 0L, isCompleted = true)
+                        }
+                    } else task
+                }
+                saveAll(totalBalanceRub + addedRub, earnedTodayRub + addedRub, updated)
+            }
+        }
+    }
+
+    var taskForAction by remember { mutableStateOf<TaskItem?>(null) }
+    var taskForUndo by remember { mutableStateOf<TaskItem?>(null) }
+    var showServiceMenu by remember { mutableStateOf(false) }
+    var showReportDialog by remember { mutableStateOf(false) }
+
+    fun skipTaskForToday(taskId: String) {
+        val updatedSkipped = skippedTodayIds + taskId
+        skippedTodayIds = updatedSkipped
+        prefs.edit().putStringSet("skipped_$todayKey", updatedSkipped).apply()
+    }
+
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri: android.net.Uri? ->
+        if (uri != null) {
+            try {
+                val lines = context.contentResolver.openInputStream(uri)
+                    ?.bufferedReader(Charsets.UTF_8)
+                    ?.readLines()
+                    .orEmpty()
+                val imported = parseTasksFromLines(lines)
+                if (imported.isNotEmpty()) {
+                    val combined = allTasks + imported
+                    saveAll(totalBalanceRub, earnedTodayRub, combined)
+                    val refreshedTodayIds = getOrGenerateTodayTaskIds(prefs, todayKey, combined, forceRefresh = true)
+                    todayTaskIds = refreshedTodayIds
+                    android.widget.Toast.makeText(
+                        context, "Загружено задач: ${imported.size}", android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    android.widget.Toast.makeText(
+                        context, "Не найдено задач в нужном формате", android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            } catch (e: Exception) {
+                android.widget.Toast.makeText(
+                    context, "Ошибка чтения файла", android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
     }
 
     Scaffold(
@@ -260,17 +345,24 @@ fun TaskTrackerApp() {
                                     showReportDialog = true
                                 }
                             )
+                            DropdownMenuItem(
+                                text = { Text("Загрузить задачи из файла") },
+                                onClick = {
+                                    showServiceMenu = false
+                                    filePickerLauncher.launch("text/*")
+                                }
+                            )
                         }
                     }
                 }
             )
-        },
-        floatingActionButton = {
-            FloatingActionButton(onClick = { showAddDialog = true }) {
-                Icon(Icons.Default.Add, contentDescription = "Добавить задачу")
-            }
         }
     ) { innerPadding ->
+        val todayTasks = remember(allTasks, todayTaskIds, skippedTodayIds) {
+            allTasks.filter { it.id in todayTaskIds && it.id !in skippedTodayIds }
+        }
+        val groupedTasks = remember(todayTasks) { todayTasks.groupBy { it.group } }
+
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -279,103 +371,194 @@ fun TaskTrackerApp() {
             verticalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(vertical = 12.dp)
         ) {
-            val dailyList = tasks.filter { it.group == TaskGroup.DAILY }
-            if (dailyList.isNotEmpty()) {
-                item {
+            groupedTasks.forEach { (groupName, groupItems) ->
+                item(key = "header_$groupName") {
                     Text(
-                        text = TaskGroup.DAILY.title,
+                        text = groupName,
                         style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.primary
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(top = 6.dp)
                     )
                 }
-                items(dailyList, key = { it.id }) { task ->
-                    val remainingMs = (task.lastCompletedAt + task.cooldownMinutes * 60_000L) - nowMillis
-                    val onCooldown = task.lastCompletedAt > 0L && remainingMs > 0L
+                items(groupItems, key = { it.id }) { task ->
+                    val isDaily = task.group.equals(DAILY_GROUP_NAME, ignoreCase = true)
+                    val timerRemainingMs = task.timerEndAt - nowMillis
+                    val isTimerRunning = task.timerEndAt > 0L && timerRemainingMs > 0L
+
+                    val cooldownRemainingMs = (task.lastCompletedAt + DAILY_COOLDOWN_MS) - nowMillis
+                    val onCooldown = isDaily && task.lastCompletedAt > 0L && cooldownRemainingMs > 0L
+                    val isDone = if (isDaily) onCooldown else task.isCompleted
+
+                    val statusText = when {
+                        isTimerRunning -> {
+                            val totalSec = (timerRemainingMs / 1000L).coerceAtLeast(0L)
+                            "Идёт отсчёт: %02d:%02d".format(totalSec / 60, totalSec % 60)
+                        }
+                        onCooldown -> "Перезарядка: ${(cooldownRemainingMs / 60_000L) + 1} мин."
+                        task.isCompleted && !isDaily -> "Выполнено"
+                        task.timerMinutes != null -> "Таймер: ${task.timerMinutes} мин."
+                        else -> "Активно"
+                    }
 
                     TaskCard(
                         task = task,
-                        isCompletedOrCooldown = onCooldown,
-                        statusLabel = if (onCooldown) "Перезарядка: ${(remainingMs / 60_000L) + 1} мин." else "Готово",
+                        isDone = isDone,
+                        isTimerRunning = isTimerRunning,
+                        isDaily = isDaily,
+                        statusLabel = statusText,
                         onClick = {
-                            if (onCooldown) {
-                                taskForUndo = task
-                            } else {
-                                val updated = tasks.map {
-                                    if (it.id == task.id) it.copy(lastCompletedAt = System.currentTimeMillis()) else it
-                                }
-                                saveAll(totalBalanceRub + task.rewardRub, earnedTodayRub + task.rewardRub, updated)
-                            }
-                        }
-                    )
-                }
-            }
-            val regularList = tasks.filter { it.group == TaskGroup.REGULAR }
-            if (regularList.isNotEmpty()) {
-                item {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = TaskGroup.REGULAR.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                items(regularList, key = { it.id }) { task ->
-                    TaskCard(
-                        task = task,
-                        isCompletedOrCooldown = task.isCompleted,
-                        statusLabel = if (task.isCompleted) "Выполнено" else "Активно",
-                        onClick = {
-                            if (task.isCompleted) {
-                                taskForUndo = task
-                            } else {
-                                val updated = tasks.map {
-                                    if (it.id == task.id) it.copy(isCompleted = true) else it
-                                }
-                                saveAll(totalBalanceRub + task.rewardRub, earnedTodayRub + task.rewardRub, updated)
-                            }
+                            if (isDone || isTimerRunning) taskForUndo = task else taskForAction = task
                         }
                     )
                 }
             }
         }
+        // --- Диалог для НЕВЫПОЛНЕННОГО задания ---
+        taskForAction?.let { task ->
+            val isDaily = task.group.equals(DAILY_GROUP_NAME, ignoreCase = true)
+            val hasTimer = task.timerMinutes != null && task.timerMinutes > 0
 
-        // Диалог отмены выполнения (Пункт 1)
+            AlertDialog(
+                onDismissRequest = { taskForAction = null },
+                title = { Text(task.title) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (task.description.isNotBlank()) {
+                            Text(
+                                text = task.description,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                        Text(
+                            text = if (hasTimer) {
+                                "Длительность: ${task.timerMinutes} мин. • Награда: +${task.rewardRub} ₽"
+                            } else {
+                                "Награда: +${task.rewardRub} ₽"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                },
+                confirmButton = {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (hasTimer) {
+                            // Если задание с таймером — кнопка «Запустить отсчёт» вместо «Выполнено»
+                            Button(
+                                onClick = {
+                                    val endAt = System.currentTimeMillis() + (task.timerMinutes!! * 60_000L)
+                                    val updated = allTasks.map {
+                                        if (it.id == task.id) it.copy(timerEndAt = endAt) else it
+                                    }
+                                    scheduleTaskTimerAlarm(context, task, endAt)
+                                    saveAll(totalBalanceRub, earnedTodayRub, updated)
+                                    taskForAction = null
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Запустить отсчёт")
+                            }
+                        } else {
+                            // Обычное задание без таймера — кнопка «Выполнено»
+                            Button(
+                                onClick = {
+                                    val updated = allTasks.map {
+                                        if (it.id == task.id) {
+                                            if (isDaily) it.copy(lastCompletedAt = System.currentTimeMillis())
+                                            else it.copy(isCompleted = true)
+                                        } else it
+                                    }
+                                    saveAll(
+                                        newBalance = totalBalanceRub + task.rewardRub,
+                                        newToday = earnedTodayRub + task.rewardRub,
+                                        updatedAllTasks = updated
+                                    )
+                                    taskForAction = null
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Выполнено")
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = { taskForAction = null },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Не сейчас")
+                        }
+
+                        TextButton(
+                            onClick = {
+                                skipTaskForToday(task.id)
+                                taskForAction = null
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Не сегодня")
+                        }
+                    }
+                }
+            )
+        }
+
+        // --- Диалог для ВЫПОЛНЕННОГО задания или активного таймера ---
         taskForUndo?.let { task ->
+            val isDaily = task.group.equals(DAILY_GROUP_NAME, ignoreCase = true)
+            val isTimerRunning = task.timerEndAt > System.currentTimeMillis()
+
             AlertDialog(
                 onDismissRequest = { taskForUndo = null },
-                title = { Text("Отменить выполнение?") },
+                title = { Text(task.title) },
                 text = {
-                    val text = if (task.group == TaskGroup.DAILY) {
-                        "Отменить последнее нажатие на «${task.title}», сбросить перезарядку и списать ${task.rewardRub} ₽?"
-                    } else {
-                        "Вернуть «${task.title}» в активные и списать ${task.rewardRub} ₽?"
+                    val info = when {
+                        isTimerRunning -> "Отсчёт времени ещё идёт. Остановить таймер и вернуть задание в активные?"
+                        isDaily -> "Задание на перезарядке (30 мин.). Отменить выполнение и вычесть ${task.rewardRub} ₽?"
+                        else -> "Задание выполнено. Вернуть его в активные и вычесть ${task.rewardRub} ₽?"
                     }
-                    Text(text)
+                    Text(info)
                 },
                 confirmButton = {
                     Button(
                         onClick = {
-                            val updated = tasks.map {
-                                if (it.id == task.id) {
-                                    if (it.group == TaskGroup.DAILY) it.copy(lastCompletedAt = 0L)
-                                    else it.copy(isCompleted = false)
-                                } else it
+                            if (isTimerRunning) {
+                                scheduleTaskTimerAlarm(context, task, 0L)
+                                val updated = allTasks.map {
+                                    if (it.id == task.id) it.copy(timerEndAt = 0L) else it
+                                }
+                                saveAll(totalBalanceRub, earnedTodayRub, updated)
+                            } else {
+                                val updated = allTasks.map {
+                                    if (it.id == task.id) {
+                                        if (isDaily) it.copy(lastCompletedAt = 0L)
+                                        else it.copy(isCompleted = false)
+                                    } else it
+                                }
+                                saveAll(
+                                    newBalance = (totalBalanceRub - task.rewardRub).coerceAtLeast(0),
+                                    newToday = (earnedTodayRub - task.rewardRub).coerceAtLeast(0),
+                                    updatedAllTasks = updated
+                                )
                             }
-                            saveAll(
-                                newBalance = (totalBalanceRub - task.rewardRub).coerceAtLeast(0),
-                                newToday = (earnedTodayRub - task.rewardRub).coerceAtLeast(0),
-                                newTasks = updated
-                            )
                             taskForUndo = null
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error
+                        )
                     ) {
-                        Text("Отменить выполнение")
+                        Text("Отменить")
                     }
                 },
                 dismissButton = {
                     TextButton(onClick = { taskForUndo = null }) {
-                        Text("Закрыть")
+                        Text("Вернуться")
                     }
                 }
             )
@@ -387,28 +570,14 @@ fun TaskTrackerApp() {
                 onDismiss = { showReportDialog = false }
             )
         }
-
-        if (showAddDialog) {
-            AddTaskDialog(
-                onDismiss = { showAddDialog = false },
-                onAdd = { title, rewardRub, group, cooldownMins ->
-                    val newTask = TaskItem(
-                        title = title,
-                        rewardRub = rewardRub,
-                        group = group,
-                        cooldownMinutes = cooldownMins
-                    )
-                    saveAll(totalBalanceRub, earnedTodayRub, tasks + newTask)
-                    showAddDialog = false
-                }
-            )
-        }
     }
 }
 @Composable
 fun TaskCard(
     task: TaskItem,
-    isCompletedOrCooldown: Boolean,
+    isDone: Boolean,
+    isTimerRunning: Boolean,
+    isDaily: Boolean,
     statusLabel: String,
     onClick: () -> Unit
 ) {
@@ -417,8 +586,8 @@ fun TaskCard(
             .fillMaxWidth()
             .clickable { onClick() },
         colors = CardDefaults.cardColors(
-            containerColor = if (isCompletedOrCooldown)
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+            containerColor = if (isDone)
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
             else
                 MaterialTheme.colorScheme.surfaceVariant
         )
@@ -430,18 +599,29 @@ fun TaskCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                 Text(
                     text = task.title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Medium
                 )
-                Spacer(Modifier.height(4.dp))
+                if (task.description.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = task.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
                 Text(
                     text = statusLabel,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (isCompletedOrCooldown) Color(0xFF2E7D32)
-                    else MaterialTheme.colorScheme.onSurfaceVariant
+                    style = MaterialTheme.typography.labelMedium,
+                    color = when {
+                        isTimerRunning -> Color(0xFFE65100)
+                        isDone -> Color(0xFF2E7D32)
+                        else -> MaterialTheme.colorScheme.primary
+                    }
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -451,12 +631,16 @@ fun TaskCard(
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
                 )
-                if (isCompletedOrCooldown) {
+                if (isDone || isTimerRunning) {
                     Spacer(Modifier.width(8.dp))
                     Icon(
-                        imageVector = if (task.group == TaskGroup.DAILY) Icons.Default.Refresh else Icons.Default.CheckCircle,
-                        contentDescription = "Выполнено",
-                        tint = Color(0xFF2E7D32)
+                        imageVector = when {
+                            isTimerRunning -> Icons.Default.PlayArrow
+                            isDaily -> Icons.Default.Refresh
+                            else -> Icons.Default.CheckCircle
+                        },
+                        contentDescription = null,
+                        tint = if (isTimerRunning) Color(0xFFE65100) else Color(0xFF2E7D32)
                     )
                 }
             }
@@ -487,12 +671,8 @@ fun DailyReportSettingsDialog(
                     Text("Включить оповещение")
                     Switch(checked = enabled, onCheckedChange = { enabled = it })
                 }
-
                 if (enabled) {
-                    Text(
-                        text = "Время отчёта (24-часовой формат):",
-                        style = MaterialTheme.typography.bodySmall
-                    )
+                    Text("Время уведомления (часы и минуты):", style = MaterialTheme.typography.bodySmall)
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -540,115 +720,101 @@ fun DailyReportSettingsDialog(
         }
     )
 }
-@Composable
-fun AddTaskDialog(
-    onDismiss: () -> Unit,
-    onAdd: (String, Int, TaskGroup, Int) -> Unit
-) {
-    var title by remember { mutableStateOf("") }
-    var rewardText by remember { mutableStateOf("50") }
-    var selectedGroup by remember { mutableStateOf(TaskGroup.REGULAR) }
-    var cooldownText by remember { mutableStateOf("60") }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Новая задача") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("Название") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = rewardText,
-                    onValueChange = { rewardText = it.filter(Char::isDigit) },
-                    label = { Text("Награда (₽)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TaskGroup.entries.forEach { group ->
-                        FilterChip(
-                            selected = selectedGroup == group,
-                            onClick = { selectedGroup = group },
-                            label = { Text(group.title) }
-                        )
-                    }
-                }
-                if (selectedGroup == TaskGroup.DAILY) {
-                    OutlinedTextField(
-                        value = cooldownText,
-                        onValueChange = { cooldownText = it.filter(Char::isDigit) },
-                        label = { Text("Перезарядка (мин.)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val reward = rewardText.toIntOrNull() ?: 0
-                    val cooldown = (cooldownText.toIntOrNull() ?: 60).coerceAtLeast(1)
-                    if (title.isNotBlank() && reward > 0) {
-                        onAdd(title.trim(), reward, selectedGroup, cooldown)
-                    }
-                }
-            ) {
-                Text("Добавить")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Отмена")
-            }
-        }
-    )
+fun getOrGenerateTodayTaskIds(
+    prefs: SharedPreferences,
+    todayKey: String,
+    allTasks: List<TaskItem>,
+    forceRefresh: Boolean = false
+): Set<String> {
+    val savedDate = prefs.getString("today_tasks_date", "")
+    val savedIds = prefs.getStringSet("today_tasks_ids", null)
+    if (!forceRefresh && savedDate == todayKey && !savedIds.isNullOrEmpty()) {
+        return savedIds.toSet()
+    }
+    // По 1 случайному заданию из каждой группы (включая «Повседневные»), без повторений внутри группы
+    val selectedIds = allTasks
+        .groupBy { it.group }
+        .values
+        .mapNotNull { groupList -> groupList.randomOrNull()?.id }
+        .toSet()
+
+    prefs.edit()
+        .putString("today_tasks_date", todayKey)
+        .putStringSet("today_tasks_ids", selectedIds)
+        .apply()
+    return selectedIds
 }
 
-fun saveTasks(prefs: SharedPreferences, tasks: List<TaskItem>) {
+fun parseTasksFromLines(lines: List<String>): List<TaskItem> {
+    return lines.mapNotNull { rawLine ->
+        val line = rawLine.trim()
+        if (line.isEmpty() || line.startsWith("#")) return@mapNotNull null
+        val parts = line.split("|")
+        if (parts.size < 4) return@mapNotNull null
+        val reward = parts.trim().toIntOrNull() ?: return@mapNotNull null
+        val timerMins = if (parts.size >= 5) parts.trim().toIntOrNull()?.takeIf { it > 0 } else null
+        TaskItem(
+            id = UUID.randomUUID().toString(),
+            group = parts.trim(),
+            title = parts.trim(),
+            description = parts.trim(),
+            rewardRub = reward,
+            timerMinutes = timerMins
+        )
+    }
+}
+
+fun saveAllTasks(prefs: SharedPreferences, tasks: List<TaskItem>) {
     val array = JSONArray()
     tasks.forEach { task ->
         val obj = JSONObject().apply {
             put("id", task.id)
+            put("group", task.group)
             put("title", task.title)
+            put("description", task.description)
             put("rewardRub", task.rewardRub)
-            put("group", task.group.name)
+            put("timerMinutes", task.timerMinutes ?: -1)
+            put("timerEndAt", task.timerEndAt)
             put("isCompleted", task.isCompleted)
-            put("cooldownMinutes", task.cooldownMinutes)
             put("lastCompletedAt", task.lastCompletedAt)
         }
         array.put(obj)
     }
-    prefs.edit().putString("tasks_json", array.toString()).apply()
+    prefs.edit().putString("all_tasks_json", array.toString()).apply()
 }
 
-fun loadTasks(prefs: SharedPreferences): List<TaskItem> {
-    val raw = prefs.getString("tasks_json", null) ?: return listOf(
-        TaskItem(title = "Зарядка утром", rewardRub = 50, group = TaskGroup.DAILY, cooldownMinutes = 720),
-        TaskItem(title = "Прочитать 20 страниц", rewardRub = 100, group = TaskGroup.REGULAR)
-    )
-    val list = mutableListOf<TaskItem>()
-    val array = JSONArray(raw)
-    for (i in 0 until array.length()) {
-        val obj = array.getJSONObject(i)
-        list.add(
-            TaskItem(
-                id = obj.getString("id"),
-                title = obj.getString("title"),
-                rewardRub = obj.getInt("rewardRub"),
-                group = TaskGroup.valueOf(obj.getString("group")),
-                isCompleted = obj.optBoolean("isCompleted", false),
-                cooldownMinutes = obj.optInt("cooldownMinutes", 60),
-                lastCompletedAt = obj.optLong("lastCompletedAt", 0L)
+fun loadOrInitAllTasks(context: Context, prefs: SharedPreferences): List<TaskItem> {
+    val savedJson = prefs.getString("all_tasks_json", null)
+    if (savedJson != null) {
+        val list = mutableListOf<TaskItem>()
+        val array = JSONArray(savedJson)
+        for (i in 0 until array.length()) {
+            val obj = array.getJSONObject(i)
+            val tMins = obj.optInt("timerMinutes", -1)
+            list.add(
+                TaskItem(
+                    id = obj.getString("id"),
+                    group = obj.getString("group"),
+                    title = obj.getString("title"),
+                    description = obj.optString("description", ""),
+                    rewardRub = obj.getInt("rewardRub"),
+                    timerMinutes = if (tMins > 0) tMins else null,
+                    timerEndAt = obj.optLong("timerEndAt", 0L),
+                    isCompleted = obj.optBoolean("isCompleted", false),
+                    lastCompletedAt = obj.optLong("lastCompletedAt", 0L)
+                )
             )
-        )
+        }
+        return list
     }
-    return list
+
+    val initialTasks = try {
+        val lines = context.assets.open("tasks.txt").bufferedReader(Charsets.UTF_8).readLines()
+        parseTasksFromLines(lines)
+    } catch (e: Exception) {
+        emptyList()
+    }
+    saveAllTasks(prefs, initialTasks)
+    return initialTasks
 }
