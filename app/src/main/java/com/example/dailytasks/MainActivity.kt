@@ -752,13 +752,13 @@ fun parseTasksFromLines(lines: List<String>): List<TaskItem> {
         if (line.isEmpty() || line.startsWith("#")) return@mapNotNull null
         val parts = line.split("|")
         if (parts.size < 4) return@mapNotNull null
-        val reward = parts.trim().toIntOrNull() ?: return@mapNotNull null
-        val timerMins = if (parts.size >= 5) parts.trim().toIntOrNull()?.takeIf { it > 0 } else null
+        val reward = parts.getOrNull(3)?.trim()?.toIntOrNull() ?: return@mapNotNull null
+        val timerMins = parts.getOrNull(4)?.trim()?.toIntOrNull()?.takeIf { it > 0 }
         TaskItem(
             id = UUID.randomUUID().toString(),
-            group = parts.trim(),
-            title = parts.trim(),
-            description = parts.trim(),
+            group = parts.getOrNull(0)?.trim().orEmpty(),
+            title = parts.getOrNull(1)?.trim().orEmpty(),
+            description = parts.getOrNull(2)?.trim().orEmpty(),
             rewardRub = reward,
             timerMinutes = timerMins
         )
