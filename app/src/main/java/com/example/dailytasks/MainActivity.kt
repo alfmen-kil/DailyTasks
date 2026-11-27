@@ -67,17 +67,24 @@ const val REPORT_NOTIFICATION_ID = 1001
 const val PREFS_NAME = "dailytasks_rub_prefs_v5"
 
 fun playSoundSignal(context: Context, isFinish: Boolean) {
-    try {
-        if (isFinish) {
-            val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-            val ringtone = RingtoneManager.getRingtone(context, soundUri)
-            ringtone?.play()
-        } else {
-            val toneGen = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 100)
-            toneGen.startTone(ToneGenerator.TONE_PROP_BEEP2, 300)
+    Thread {
+        try {
+            val toneGen = ToneGenerator(AudioManager.STREAM_ALARM, 100)
+            if (isFinish) {
+                // Протяжный торжественный аккорд «Та-Даааам!»
+                toneGen.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 320)
+                Thread.sleep(360)
+                toneGen.startTone(ToneGenerator.TONE_CDMA_PIP, 1300)
+                Thread.sleep(1350)
+            } else {
+                // Короткий сигнал при запуске таймера
+                toneGen.startTone(ToneGenerator.TONE_PROP_BEEP2, 250)
+                Thread.sleep(300)
+            }
+            toneGen.release()
+        } catch (_: Exception) {
         }
-    } catch (_: Exception) {
-    }
+    }.start()
 }
 
 class DailyReportReceiver : BroadcastReceiver() {
@@ -614,27 +621,36 @@ fun TaskTrackerApp() {
 @Composable
 fun TaskCard(
     title: String,
+    rewardRub: Int,
     isDone: Boolean,
+    isSkipped: Boolean,
     isTimerRunning: Boolean,
+    onCooldown: Boolean,
     timerText: String?,
-    isDaily: Boolean,
     onClick: () -> Unit
 ) {
+    val cardColor = when {
+        isSkipped -> Color(0xFFE0E0E0) // Серая неактивная кнопка («Не сегодня»)
+        isDone -> Color(0xFFAEE571)    // Яркая салатовая кнопка (выполнено / на перезарядке)
+        else -> MaterialTheme.colorScheme.surfaceVariant
+    }
+
+    val contentColor = when {
+        isSkipped -> Color(0xFF9E9E9E)
+        isDone -> Color.Black          // Чёрный текст на салатовом фоне
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onClick() },
-        colors = CardDefaults.cardColors(
-            containerColor = if (isDone)
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-            else
-                MaterialTheme.colorScheme.surfaceVariant
-        )
+            .clickable(enabled = !isSkipped) { onClick() },
+        colors = CardDefaults.cardColors(containerColor = cardColor)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(horizontal = 16.dp, vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -642,34 +658,32 @@ fun TaskCard(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Medium,
+                color = contentColor,
                 modifier = Modifier.weight(1f).padding(end = 8.dp)
             )
 
-            if (isTimerRunning && timerText != null) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (timerText != null && (isTimerRunning || onCooldown)) {
                     Text(
                         text = timerText,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFFE65100)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Icon(
-                        imageVector = Icons.Default.PlayArrow,
-                        contentDescription = null,
-                        tint = Color(0xFFE65100)
+                        color = if (isDone) Color.Black else Color(0xFFE65100),
+                        modifier = Modifier.padding(end = 10.dp)
                     )
                 }
-            } else if (isDone) {
-                Icon(
-                    imageVector = if (isDaily) Icons.Default.Refresh else Icons.Default.CheckCircle,
-                    contentDescription = null,
-                    tint = Color(0xFF2E7D32)
+
+                Text(
+                    text = "+$rewardRub ₽",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isDone || isSkipped) contentColor else MaterialTheme.colorScheme.primary
                 )
             }
         }
     }
 }
+
 
 @Composable
 fun DailyReportSettingsDialog(
