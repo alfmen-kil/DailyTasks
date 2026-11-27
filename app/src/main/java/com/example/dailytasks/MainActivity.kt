@@ -11,7 +11,9 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.RingtoneManager
+import android.media.ToneGenerator
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -51,17 +53,32 @@ data class TaskItem(
     val title: String,
     val description: String,
     val rewardRub: Int,
-    val timerMinutes: Int? = null, // 5-й параметр: таймер в минутах
-    val timerEndAt: Long = 0L,     // Время окончания отсчёта (мс)
+    val timerMinutes: Int? = null,
+    val timerEndAt: Long = 0L,
     val isCompleted: Boolean = false,
     val lastCompletedAt: Long = 0L
 )
 
 const val DAILY_GROUP_NAME = "Повседневные"
-const val DAILY_COOLDOWN_MS = 30 * 60_000L // Повседневное задание вновь активно через 30 минут
-const val REPORT_CHANNEL_ID = "daily_rub_report_channel_v4"
+const val DAILY_COOLDOWN_MS = 30 * 60_000L
+const val MAX_DAILY_TASKS = 5
+const val REPORT_CHANNEL_ID = "daily_rub_report_channel_v5"
 const val REPORT_NOTIFICATION_ID = 1001
-const val PREFS_NAME = "dailytasks_rub_prefs_v4"
+const val PREFS_NAME = "dailytasks_rub_prefs_v5"
+
+fun playSoundSignal(context: Context, isFinish: Boolean) {
+    try {
+        if (isFinish) {
+            val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            val ringtone = RingtoneManager.getRingtone(context, soundUri)
+            ringtone?.play()
+        } else {
+            val toneGen = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 100)
+            toneGen.startTone(ToneGenerator.TONE_PROP_BEEP2, 300)
+        }
+    } catch (_: Exception) {
+    }
+}
 
 class DailyReportReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
@@ -241,7 +258,7 @@ fun TaskTrackerApp() {
         saveAllTasks(prefs, updatedAllTasks)
     }
 
-    // Ежесекундное обновление таймеров и автозавершение по истечении времени
+    // Ежесекундный тик: проверка окончания таймера и звуковой сигнал в активном приложении
     LaunchedEffect(Unit) {
         while (true) {
             delay(1000L)
@@ -252,6 +269,7 @@ fun TaskTrackerApp() {
                 it.id in todayTaskIds && it.timerEndAt > 0L && current >= it.timerEndAt
             }
             if (finishedTimers.isNotEmpty()) {
+                playSoundSignal(context, isFinish = true)
                 val addedRub = finishedTimers.sumOf { it.rewardRub }
                 val updated = allTasks.map { task ->
                     if (task.id in todayTaskIds && task.timerEndAt > 0L && current >= task.timerEndAt) {
@@ -279,6 +297,7 @@ fun TaskTrackerApp() {
         prefs.edit().putStringSet("skipped_$todayKey", updatedSkipped).apply()
     }
 
+    // При загрузке из файла остаются активными ТОЛЬКО задания из этого файла
     val filePickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
     ) { uri: android.net.Uri? ->
@@ -290,12 +309,13 @@ fun TaskTrackerApp() {
                     .orEmpty()
                 val imported = parseTasksFromLines(lines)
                 if (imported.isNotEmpty()) {
-                    val combined = allTasks + imported
-                    saveAll(totalBalanceRub, earnedTodayRub, combined)
-                    val refreshedTodayIds = getOrGenerateTodayTaskIds(prefs, todayKey, combined, forceRefresh = true)
-                    todayTaskIds = refreshedTodayIds
+                    allTasks.forEach { if (it.timerEndAt > 0L) scheduleTaskTimerAlarm(context, it, 0L) }
+                    skippedTodayIds = emptySet()
+                    prefs.edit().remove("skipped_$todayKey").apply()
+                    saveAll(totalBalanceRub, earnedTodayRub, imported)
+                    todayTaskIds = getOrGenerateTodayTaskIds(prefs, todayKey, imported, forceRefresh = true)
                     android.widget.Toast.makeText(
-                        context, "Загружено задач: ${imported.size}", android.widget.Toast.LENGTH_SHORT
+                        context, "Загружен новый список: ${imported.size} задач", android.widget.Toast.LENGTH_SHORT
                     ).show()
                 } else {
                     android.widget.Toast.makeText(
@@ -338,6 +358,24 @@ fun TaskTrackerApp() {
                             expanded = showServiceMenu,
                             onDismissRequest = { showServiceMenu = false }
                         ) {
+                            DropdownMenuItem(
+                                text = { Text("Новые задания на день") },
+                                onClick = {
+                                    showServiceMenu = false
+                                    // Останавливаем таймеры и сбрасываем отметки выполнения для свежего набора
+                                    val resetTasks = allTasks.map { task ->
+                                        if (task.timerEndAt > 0L) scheduleTaskTimerAlarm(context, task, 0L)
+                                        task.copy(isCompleted = false, timerEndAt = 0L, lastCompletedAt = 0L)
+                                    }
+                                    skippedTodayIds = emptySet()
+                                    prefs.edit().remove("skipped_$todayKey").apply()
+                                    saveAll(totalBalanceRub, earnedTodayRub, resetTasks)
+                                    todayTaskIds = getOrGenerateTodayTaskIds(prefs, todayKey, resetTasks, forceRefresh = true)
+                                    android.widget.Toast.makeText(
+                                        context, "Задания на день обновлены", android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            )
                             DropdownMenuItem(
                                 text = { Text("Ежедневный отчёт") },
                                 onClick = {
@@ -390,23 +428,17 @@ fun TaskTrackerApp() {
                     val onCooldown = isDaily && task.lastCompletedAt > 0L && cooldownRemainingMs > 0L
                     val isDone = if (isDaily) onCooldown else task.isCompleted
 
-                    val statusText = when {
-                        isTimerRunning -> {
-                            val totalSec = (timerRemainingMs / 1000L).coerceAtLeast(0L)
-                            "Идёт отсчёт: %02d:%02d".format(totalSec / 60, totalSec % 60)
-                        }
-                        onCooldown -> "Перезарядка: ${(cooldownRemainingMs / 60_000L) + 1} мин."
-                        task.isCompleted && !isDaily -> "Выполнено"
-                        task.timerMinutes != null -> "Таймер: ${task.timerMinutes} мин."
-                        else -> "Активно"
-                    }
+                    val timerText = if (isTimerRunning) {
+                        val totalSec = (timerRemainingMs / 1000L).coerceAtLeast(0L)
+                        "%02d:%02d".format(totalSec / 60, totalSec % 60)
+                    } else null
 
                     TaskCard(
-                        task = task,
+                        title = task.title,
                         isDone = isDone,
                         isTimerRunning = isTimerRunning,
+                        timerText = timerText,
                         isDaily = isDaily,
-                        statusLabel = statusText,
                         onClick = {
                             if (isDone || isTimerRunning) taskForUndo = task else taskForAction = task
                         }
@@ -414,7 +446,7 @@ fun TaskTrackerApp() {
                 }
             }
         }
-        // --- Диалог для НЕВЫПОЛНЕННОГО задания ---
+        // --- Диалог при нажатии на название НЕВЫПОЛНЕННОГО задания ---
         taskForAction?.let { task ->
             val isDaily = task.group.equals(DAILY_GROUP_NAME, ignoreCase = true)
             val hasTimer = task.timerMinutes != null && task.timerMinutes > 0
@@ -432,7 +464,7 @@ fun TaskTrackerApp() {
                         }
                         Text(
                             text = if (hasTimer) {
-                                "Длительность: ${task.timerMinutes} мин. • Награда: +${task.rewardRub} ₽"
+                                "Таймер: ${task.timerMinutes} мин. • Награда: +${task.rewardRub} ₽"
                             } else {
                                 "Награда: +${task.rewardRub} ₽"
                             },
@@ -448,9 +480,9 @@ fun TaskTrackerApp() {
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         if (hasTimer) {
-                            // Если задание с таймером — кнопка «Запустить отсчёт» вместо «Выполнено»
                             Button(
                                 onClick = {
+                                    playSoundSignal(context, isFinish = false)
                                     val endAt = System.currentTimeMillis() + (task.timerMinutes!! * 60_000L)
                                     val updated = allTasks.map {
                                         if (it.id == task.id) it.copy(timerEndAt = endAt) else it
@@ -466,7 +498,6 @@ fun TaskTrackerApp() {
                                 Text("Запустить отсчёт")
                             }
                         } else {
-                            // Обычное задание без таймера — кнопка «Выполнено»
                             Button(
                                 onClick = {
                                     val updated = allTasks.map {
@@ -509,7 +540,7 @@ fun TaskTrackerApp() {
             )
         }
 
-        // --- Диалог для ВЫПОЛНЕННОГО задания или активного таймера ---
+        // --- Диалог при нажатии на ВЫПОЛНЕННОЕ задание или активный таймер ---
         taskForUndo?.let { task ->
             val isDaily = task.group.equals(DAILY_GROUP_NAME, ignoreCase = true)
             val isTimerRunning = task.timerEndAt > System.currentTimeMillis()
@@ -518,12 +549,20 @@ fun TaskTrackerApp() {
                 onDismissRequest = { taskForUndo = null },
                 title = { Text(task.title) },
                 text = {
-                    val info = when {
-                        isTimerRunning -> "Отсчёт времени ещё идёт. Остановить таймер и вернуть задание в активные?"
-                        isDaily -> "Задание на перезарядке (30 мин.). Отменить выполнение и вычесть ${task.rewardRub} ₽?"
-                        else -> "Задание выполнено. Вернуть его в активные и вычесть ${task.rewardRub} ₽?"
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (task.description.isNotBlank()) {
+                            Text(
+                                text = task.description,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                        val info = when {
+                            isTimerRunning -> "Отсчёт времени ещё идёт. Остановить таймер и вернуть задание в активные?"
+                            isDaily -> "Задание на перезарядке (30 мин.). Отменить выполнение и вычесть ${task.rewardRub} ₽?"
+                            else -> "Задание выполнено. Вернуть его в активные и вычесть ${task.rewardRub} ₽?"
+                        }
+                        Text(info, style = MaterialTheme.typography.bodySmall)
                     }
-                    Text(info)
                 },
                 confirmButton = {
                     Button(
@@ -574,11 +613,11 @@ fun TaskTrackerApp() {
 }
 @Composable
 fun TaskCard(
-    task: TaskItem,
+    title: String,
     isDone: Boolean,
     isTimerRunning: Boolean,
+    timerText: String?,
     isDaily: Boolean,
-    statusLabel: String,
     onClick: () -> Unit
 ) {
     Card(
@@ -595,54 +634,38 @@ fun TaskCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                Text(
-                    text = task.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Medium
-                )
-                if (task.description.isNotBlank()) {
-                    Spacer(Modifier.height(4.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
+            )
+
+            if (isTimerRunning && timerText != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = task.description,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = timerText,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFE65100)
                     )
-                }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = statusLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = when {
-                        isTimerRunning -> Color(0xFFE65100)
-                        isDone -> Color(0xFF2E7D32)
-                        else -> MaterialTheme.colorScheme.primary
-                    }
-                )
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "+${task.rewardRub} ₽",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                if (isDone || isTimerRunning) {
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(6.dp))
                     Icon(
-                        imageVector = when {
-                            isTimerRunning -> Icons.Default.PlayArrow
-                            isDaily -> Icons.Default.Refresh
-                            else -> Icons.Default.CheckCircle
-                        },
+                        imageVector = Icons.Default.PlayArrow,
                         contentDescription = null,
-                        tint = if (isTimerRunning) Color(0xFFE65100) else Color(0xFF2E7D32)
+                        tint = Color(0xFFE65100)
                     )
                 }
+            } else if (isDone) {
+                Icon(
+                    imageVector = if (isDaily) Icons.Default.Refresh else Icons.Default.CheckCircle,
+                    contentDescription = null,
+                    tint = Color(0xFF2E7D32)
+                )
             }
         }
     }
@@ -732,18 +755,29 @@ fun getOrGenerateTodayTaskIds(
     if (!forceRefresh && savedDate == todayKey && !savedIds.isNullOrEmpty()) {
         return savedIds.toSet()
     }
-    // По 1 случайному заданию из каждой группы (включая «Повседневные»), без повторений внутри группы
-    val selectedIds = allTasks
-        .groupBy { it.group }
-        .values
-        .mapNotNull { groupList -> groupList.randomOrNull()?.id }
-        .toSet()
 
+    val grouped = allTasks.groupBy { it.group }
+    val selected = mutableListOf<String>()
+
+    // Обязательно берём 1 случайное задание из группы «Повседневные», если она есть
+    val dailyGroupKey = grouped.keys.firstOrNull { it.equals(DAILY_GROUP_NAME, ignoreCase = true) }
+    if (dailyGroupKey != null) {
+        grouped[dailyGroupKey]?.randomOrNull()?.id?.let { selected.add(it) }
+    }
+
+    // Из остальных групп берём по 1 случайному заданию (без повторений группы), всего не больше 5
+    val otherGroupKeys = grouped.keys.filter { it != dailyGroupKey }.shuffled()
+    for (gKey in otherGroupKeys) {
+        if (selected.size >= MAX_DAILY_TASKS) break
+        grouped[gKey]?.randomOrNull()?.id?.let { selected.add(it) }
+    }
+
+    val selectedSet = selected.toSet()
     prefs.edit()
         .putString("today_tasks_date", todayKey)
-        .putStringSet("today_tasks_ids", selectedIds)
+        .putStringSet("today_tasks_ids", selectedSet)
         .apply()
-    return selectedIds
+    return selectedSet
 }
 
 fun parseTasksFromLines(lines: List<String>): List<TaskItem> {
