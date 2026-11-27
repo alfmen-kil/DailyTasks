@@ -1,4 +1,4 @@
-package com.example.tasktracker // Замените на имя вашего пакета
+package com.example.dailytasks // Замените на имя вашего пакета
 
 import android.Manifest
 import android.app.AlarmManager
