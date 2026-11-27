@@ -43,39 +43,38 @@ data class Task(
     val status: TaskStatus = TaskStatus.PENDING
 )
 
-// Разбор текстового содержимого без квадратных скобок
-fun parseTasksText(text: String): List<Task> {
-    return text.lineSequence()
-        .map { it.trim() }
-        .filter { it.isNotEmpty() && !it.startsWith("#") }
-        .mapIndexedNotNull { index, line ->
-            val parts = line.split("|").map { it.trim() }
-            if (parts.size >= 4) {
-                Task(
-                    id = index + 1,
-                    group = parts.getOrElse(0) { "Общее" },
-                    title = parts.getOrElse(1) { "Без названия" },
-                    description = parts.getOrElse(2) { "" },
-                    points = parts.getOrElse(3) { "10" }.toIntOrNull() ?: 10
-                )
-            } else null
-        }
-        .toList()
-}
-
-// Загрузка заданий: сначала проверяем импортированный файл, если его нет — читаем assets/tasks.txt
-fun loadAllTasks(context: Context): List<Task> {
-    val customFile = File(context.filesDir, "custom_tasks.txt")
-    if (customFile.exists()) {
-        val parsed = parseTasksText(customFile.readText(Charsets.UTF_8))
-        if (parsed.isNotEmpty()) return parsed
+fun parseTasksText(text: String) = text.lineSequence()
+    .map { it.trim() }
+    .filter { it.isNotEmpty() && !it.startsWith("#") }
+    .mapIndexedNotNull { index, line ->
+        val parts = line.split("|").map { it.trim() }
+        if (parts.size >= 4) {
+            Task(
+                id = index + 1,
+                group = parts.getOrElse(0) { "Общее" },
+                title = parts.getOrElse(1) { "Без названия" },
+                description = parts.getOrElse(2) { "" },
+                points = parts.getOrElse(3) { "10" }.toIntOrNull() ?: 10
+            )
+        } else null
     }
+    .toList()
 
-    return try {
-        val assetText = context.assets.open("tasks.txt").bufferedReader(Charsets.UTF_8).use { it.readText() }
-        parseTasksText(assetText)
-    } catch (e: Exception) {
-        emptyList()
+fun loadAllTasks(context: Context) = run {
+    val customFile = File(context.filesDir, "custom_tasks.txt")
+    val parsedCustom = if (customFile.exists()) {
+        parseTasksText(customFile.readText(Charsets.UTF_8))
+    } else emptyList()
+
+    if (parsedCustom.isNotEmpty()) {
+        parsedCustom
+    } else {
+        try {
+            val assetText = context.assets.open("tasks.txt").bufferedReader(Charsets.UTF_8).use { it.readText() }
+            parseTasksText(assetText)
+        } catch (e: Exception) {
+            emptyList()
+        }
     }
 }
 
@@ -194,7 +193,6 @@ fun DailyTasksScreen() {
                 }
             }
         }
-
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -268,190 +266,206 @@ fun DailyTasksScreen() {
         ) {
             Text("Сгенерировать новые 5 заданий")
         }
+    }
+
+    selectedTask?.let { task ->
+        TaskDetailDialog(
+            task = task,
+            onDismiss = { selectedTask = null },
+            onComplete = {
+                if (task.status != TaskStatus.COMPLETED) {
+                    totalPoints += task.points
+                }
+                dailyTasks = dailyTasks.map {
+                    if (it.id == task.id) it.copy(status = TaskStatus.COMPLETED) else it
+                }
+                saveProgress(prefs, today, dailyTasks, totalPoints)
+                selectedTask = null
+            },
+            onSkipToday = {
+                if (task.status == TaskStatus.COMPLETED) {
+                    totalPoints -= task.points
+                }
+                dailyTasks = dailyTasks.map {
+                    if (it.id == task.id) it.copy(status = TaskStatus.SKIPPED) else it
+                }
+                saveProgress(prefs, today, dailyTasks, totalPoints)
+                selectedTask = null
+            }
+        )
+    }
 }
-selectedTask?.let { task ->
-TaskDetailDialog(
-task = task,
-onDismiss = { selectedTask = null },
-onComplete = {
-if (task.status != TaskStatus.COMPLETED) {
-totalPoints += task.points
-}
-dailyTasks = dailyTasks.map {
-if (it.id == task.id) it.copy(status = TaskStatus.COMPLETED) else it
-}
-saveProgress(prefs, today, dailyTasks, totalPoints)
-selectedTask = null
-},
-onSkipToday = {
-if (task.status == TaskStatus.COMPLETED) {
-totalPoints -= task.points
-}
-dailyTasks = dailyTasks.map {
-if (it.id == task.id) it.copy(status = TaskStatus.SKIPPED) else it
-}
-saveProgress(prefs, today, dailyTasks, totalPoints)
-selectedTask = null
-}
-)
-}
-}
+
 @Composable
 fun TaskButtonCard(task: Task, onClick: () -> Unit) {
-val isCompleted = task.status == TaskStatus.COMPLETED
-val isSkipped = task.status == TaskStatus.SKIPPED
-Card(
-modifier = Modifier
-.fillMaxWidth()
-.alpha(if (isSkipped) 0.5f else 1f)
-.clickable { onClick() },
-elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-colors = CardDefaults.cardColors(
-containerColor = when (task.status) {
-TaskStatus.COMPLETED -> MaterialTheme.colorScheme.secondaryContainer
-TaskStatus.SKIPPED -> MaterialTheme.colorScheme.surfaceVariant
-TaskStatus.PENDING -> MaterialTheme.colorScheme.surface
+    val isCompleted = task.status == TaskStatus.COMPLETED
+    val isSkipped = task.status == TaskStatus.SKIPPED
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (isSkipped) 0.5f else 1f)
+            .clickable { onClick() },
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = when (task.status) {
+                TaskStatus.COMPLETED -> MaterialTheme.colorScheme.secondaryContainer
+                TaskStatus.SKIPPED -> MaterialTheme.colorScheme.surfaceVariant
+                TaskStatus.PENDING -> MaterialTheme.colorScheme.surface
+            }
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = task.title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    textDecoration = if (isCompleted) TextDecoration.LineThrough else TextDecoration.None
+                )
+                if (isCompleted || isSkipped) {
+                    Text(
+                        text = if (isCompleted) "Выполнено" else "Отложено (не сегодня)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isCompleted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "+${task.points}",
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.secondary
+            )
+        }
+    }
 }
-)
-) {
-Row(
-modifier = Modifier
-.fillMaxWidth()
-.padding(16.dp),
-verticalAlignment = Alignment.CenterVertically
-) {
-Column(modifier = Modifier.weight(1f)) {
-Text(
-text = task.title,
-style = MaterialTheme.typography.bodyLarge,
-fontWeight = FontWeight.Medium,
-textDecoration = if (isCompleted) TextDecoration.LineThrough else TextDecoration.None
-)
-if (isCompleted || isSkipped) {
-Text(
-text = if (isCompleted) "Выполнено" else "Отложено (не сегодня)",
-style = MaterialTheme.typography.labelMedium,
-color = if (isCompleted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-)
-}
-}
-Spacer(modifier = Modifier.width(8.dp))
-Text(
-text = "+${task.points}",
-fontWeight = FontWeight.Bold,
-color = MaterialTheme.colorScheme.secondary
-)
-}
-}
-}
+
 @Composable
 fun TaskDetailDialog(
-task: Task,
-onDismiss: () -> Unit,
-onComplete: () -> Unit,
-onSkipToday: () -> Unit
+    task: Task,
+    onDismiss: () -> Unit,
+    onComplete: () -> Unit,
+    onSkipToday: () -> Unit
 ) {
-AlertDialog(
-onDismissRequest = onDismiss,
-title = {
-Column {
-Text(
-text = task.group.uppercase(),
-style = MaterialTheme.typography.labelSmall,
-color = MaterialTheme.colorScheme.primary
-)
-Spacer(modifier = Modifier.height(4.dp))
-Text(
-text = task.title,
-style = MaterialTheme.typography.titleLarge
-)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text(
+                    text = task.group.uppercase(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = task.title,
+                    style = MaterialTheme.typography.titleLarge
+                )
+            }
+        },
+        text = {
+            Column {
+                Text(
+                    text = task.description,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = "Награда: +${task.points} баллов",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.secondary
+                )
+            }
+        },
+        confirmButton = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onComplete,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Выполнено")
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Не сейчас")
+                    }
+                    OutlinedButton(
+                        onClick = onSkipToday,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Не сегодня")
+                    }
+                }
+            }
+        }
+    )
 }
-},
-text = {
-Column {
-Text(
-text = task.description,
-style = MaterialTheme.typography.bodyMedium
-)
-Spacer(modifier = Modifier.height(12.dp))
-Text(
-text = "Награда: +${task.points} баллов",
-style = MaterialTheme.typography.labelLarge,
-fontWeight = FontWeight.Bold,
-color = MaterialTheme.colorScheme.secondary
-)
+
+fun loadOrGenerateDailyTasks(prefs: SharedPreferences, today: String, allTasks: Collection<Task>) = run {
+    if (allTasks.isEmpty()) {
+        emptyList()
+    } else {
+        val savedDate = prefs.getString("saved_date", "")
+        val savedIdsString = prefs.getString("task_ids", "")
+        val completedIds = prefs.getString("completed_ids", "")
+            ?.split(",")?.mapNotNull { it.toIntOrNull() }?.toSet() ?: emptySet()
+        val skippedIds = prefs.getString("skipped_ids", "")
+            ?.split(",")?.mapNotNull { it.toIntOrNull() }?.toSet() ?: emptySet()
+
+        val loaded = if (savedDate == today && !savedIdsString.isNullOrEmpty()) {
+            val taskIds = savedIdsString.split(",").mapNotNull { it.toIntOrNull() }
+            taskIds.mapNotNull { id ->
+                val status = when {
+                    completedIds.contains(id) -> TaskStatus.COMPLETED
+                    skippedIds.contains(id) -> TaskStatus.SKIPPED
+                    else -> TaskStatus.PENDING
+                }
+                allTasks.find { it.id == id }?.copy(status = status)
+            }
+        } else emptyList()
+
+        if (loaded.isNotEmpty()) {
+            loaded
+        } else {
+            val newTasks = allTasks.shuffled().take(5)
+            saveProgress(prefs, today, newTasks, prefs.getInt("total_points", 0))
+            newTasks
+        }
+    }
 }
-},
-confirmButton = {
-Column(
-modifier = Modifier.fillMaxWidth(),
-verticalArrangement = Arrangement.spacedBy(8.dp)
-) {
-Button(
-onClick = onComplete,
-modifier = Modifier.fillMaxWidth()
-) {
-Text("Выполнено")
-}
-Row(
-modifier = Modifier.fillMaxWidth(),
-horizontalArrangement = Arrangement.spacedBy(8.dp)
-) {
-OutlinedButton(
-onClick = onDismiss,
-modifier = Modifier.weight(1f)
-) {
-Text("Не сейчас")
-}
-OutlinedButton(
-onClick = onSkipToday,
-modifier = Modifier.weight(1f)
-) {
-Text("Не сегодня")
-}
-}
-}
-}
-)
-}
-fun loadOrGenerateDailyTasks(prefs: SharedPreferences, today: String, allTasks: List): List {
-if (allTasks.isEmpty()) return emptyList()
-val savedDate = prefs.getString("saved_date", "")
-val savedIdsString = prefs.getString("task_ids", "")
-val completedIds = prefs.getString("completed_ids", "")
-?.split(",")?.mapNotNull { it.toIntOrNull() }?.toSet() ?: emptySet()
-val skippedIds = prefs.getString("skipped_ids", "")
-?.split(",")?.mapNotNull { it.toIntOrNull() }?.toSet() ?: emptySet()
-if (savedDate == today && !savedIdsString.isNullOrEmpty()) {
-val taskIds = savedIdsString.split(",").mapNotNull { it.toIntOrNull() }
-val loaded = taskIds.mapNotNull { id ->
-val status = when {
-completedIds.contains(id) -> TaskStatus.COMPLETED
-skippedIds.contains(id) -> TaskStatus.SKIPPED
-else -> TaskStatus.PENDING
-}
-allTasks.find { it.id == id }?.copy(status = status)
-}
-if (loaded.isNotEmpty()) return loaded
-}
-val newTasks = allTasks.shuffled().take(5)
-saveProgress(prefs, today, newTasks, prefs.getInt("total_points", 0))
-return newTasks
-}
+
 fun saveProgress(
-prefs: SharedPreferences,
-today: String,
-tasks: List,
-totalPoints: Int
+    prefs: SharedPreferences,
+    today: String,
+    tasks: Collection<Task>,
+    totalPoints: Int
 ) {
-val taskIds = tasks.joinToString(",") { it.id.toString() }
-val completedIds = tasks.filter { it.status == TaskStatus.COMPLETED }.joinToString(",") { it.id.toString() }
-val skippedIds = tasks.filter { it.status == TaskStatus.SKIPPED }.joinToString(",") { it.id.toString() }
-prefs.edit()
-.putString("saved_date", today)
-.putString("task_ids", taskIds)
-.putString("completed_ids", completedIds)
-.putString("skipped_ids", skippedIds)
-.putInt("total_points", totalPoints)
-.apply()
+    val taskIds = tasks.joinToString(",") { it.id.toString() }
+    val completedIds = tasks.filter { it.status == TaskStatus.COMPLETED }.joinToString(",") { it.id.toString() }
+    val skippedIds = tasks.filter { it.status == TaskStatus.SKIPPED }.joinToString(",") { it.id.toString() }
+
+    prefs.edit()
+        .putString("saved_date", today)
+        .putString("task_ids", taskIds)
+        .putString("completed_ids", completedIds)
+        .putString("skipped_ids", skippedIds)
+        .putInt("total_points", totalPoints)
+        .apply()
 }
