@@ -6,14 +6,15 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
-import android.media.AudioManager
+import android.media.MediaPlayer
 import android.media.RingtoneManager
-import android.media.ToneGenerator
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -25,11 +26,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -38,7 +36,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -49,6 +46,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.*
+
+enum class AppSound(val resName: String) {
+    TIMER_START("timer_start"),
+    TIMER_FINISH("timer_finish"),
+    GET_MONEY("get_money")
+}
 
 data class TimerOption(
     val minutes: Int,
@@ -76,74 +79,70 @@ data class TaskItem(
 const val DAILY_GROUP_NAME = "Повседневные"
 const val DAILY_COOLDOWN_MS = 30 * 60_000L
 const val MAX_DAILY_TASKS = 5
-const val REPORT_CHANNEL_ID = "daily_rub_report_channel_v6"
-const val REPORT_NOTIFICATION_ID = 1001
-const val PREFS_NAME = "dailytasks_rub_prefs_v6"
+const val TIMER_CHANNEL_ID = "daily_tasks_user_melody_v2"
+const val PREFS_NAME = "dailytasks_rub_prefs_v9"
 
-fun playSoundSignal(context: Context, isFinish: Boolean) {
-    Thread {
-        try {
-            val toneGen = ToneGenerator(AudioManager.STREAM_ALARM, 100)
-            if (isFinish) {
-                toneGen.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 320)
-                Thread.sleep(360)
-                toneGen.startTone(ToneGenerator.TONE_CDMA_PIP, 1300)
-                Thread.sleep(1350)
-            } else {
-                toneGen.startTone(ToneGenerator.TONE_PROP_BEEP2, 250)
-                Thread.sleep(300)
-            }
-            toneGen.release()
-        } catch (_: Exception) {
-        }
-    }.start()
+fun getUserSoundUri(context: Context, sound: AppSound): Uri {
+    val resId = context.resources.getIdentifier(sound.resName, "raw", context.packageName)
+    return if (resId != 0) {
+        Uri.parse("${ContentResolver.SCHEME_ANDROID_RESOURCE}://${context.packageName}/$resId")
+    } else {
+        RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+    }
 }
 
-class DailyReportReceiver : BroadcastReceiver() {
+fun playSoundSignal(context: Context, sound: AppSound) {
+    try {
+        val soundUri = getUserSoundUri(context, sound)
+        val mp = MediaPlayer().apply {
+            setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+            )
+            setDataSource(context, soundUri)
+            setOnCompletionListener { it.release() }
+            prepare()
+            start()
+        }
+    } catch (_: Exception) {
+    }
+}
+
+class TimerAlertReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val todayKey = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
-        val savedDate = prefs.getString("active_day_key", "")
-        val balanceToday = if (savedDate == todayKey) prefs.getInt("total_balance_rub", 0) else 0
-
-        val isTimerAlert = intent?.getBooleanExtra("is_timer_alert", false) ?: false
-        val notifId = intent?.getIntExtra("notif_id", REPORT_NOTIFICATION_ID) ?: REPORT_NOTIFICATION_ID
-        val title = intent?.getStringExtra("notif_title") ?: "Итоги дня"
-        val text = intent?.getStringExtra("notif_text") ?: "Сегодня заработано: $balanceToday ₽"
+        val notifId = intent?.getIntExtra("notif_id", 2001) ?: 2001
+        val title = intent?.getStringExtra("notif_title") ?: "Время вышло!"
+        val text = intent?.getStringExtra("notif_text") ?: "Задание завершено"
 
         showLoudNotification(context, notifId, title, text)
 
-        if (isTimerAlert) {
-            // Повторяем уведомление раз в минуту, пока не будет открыто приложение
-            val activeRepeats = prefs.getStringSet("active_repeat_ids", emptySet())?.toMutableSet() ?: mutableSetOf()
-            activeRepeats.add(notifId.toString())
-            prefs.edit().putStringSet("active_repeat_ids", activeRepeats).apply()
-            scheduleNextTimerRepeat(context, notifId, title, text, System.currentTimeMillis() + 60_000L)
-        } else if (notifId == REPORT_NOTIFICATION_ID && prefs.getBoolean("report_enabled", true)) {
-            val hour = prefs.getInt("report_hour", 21)
-            val minute = prefs.getInt("report_minute", 0)
-            scheduleDailyReport(context, hour, minute, true)
-        }
+        val activeRepeats = prefs.getStringSet("active_repeat_ids", emptySet())?.toMutableSet() ?: mutableSetOf()
+        activeRepeats.add(notifId.toString())
+        prefs.edit().putStringSet("active_repeat_ids", activeRepeats).apply()
+        scheduleNextTimerRepeat(context, notifId, title, text, System.currentTimeMillis() + 60_000L)
     }
 }
 
 fun showLoudNotification(context: Context, notifId: Int, title: String, text: String) {
     val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-    val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+    val finishSoundUri = getUserSoundUri(context, AppSound.TIMER_FINISH)
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         val audioAttr = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_NOTIFICATION)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
             .build()
         val channel = NotificationChannel(
-            REPORT_CHANNEL_ID,
-            "Уведомления и таймеры (₽)",
+            TIMER_CHANNEL_ID,
+            "Уведомления таймера",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "Всплывающие уведомления со звуком"
+            description = "Всплывающие уведомления с вашей мелодией"
             enableVibration(true)
-            setSound(soundUri, audioAttr)
+            setSound(finishSoundUri, audioAttr)
         }
         manager.createNotificationChannel(channel)
     }
@@ -156,14 +155,13 @@ fun showLoudNotification(context: Context, notifId: Int, title: String, text: St
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     )
 
-    val notification = NotificationCompat.Builder(context, REPORT_CHANNEL_ID)
+    val notification = NotificationCompat.Builder(context, TIMER_CHANNEL_ID)
         .setSmallIcon(android.R.drawable.ic_dialog_info)
         .setContentTitle(title)
         .setContentText(text)
         .setPriority(NotificationCompat.PRIORITY_HIGH)
         .setCategory(NotificationCompat.CATEGORY_ALARM)
-        .setDefaults(NotificationCompat.DEFAULT_ALL)
-        .setSound(soundUri)
+        .setSound(finishSoundUri)
         .setFullScreenIntent(pendingIntent, true)
         .setAutoCancel(true)
         .setContentIntent(pendingIntent)
@@ -173,8 +171,7 @@ fun showLoudNotification(context: Context, notifId: Int, title: String, text: St
 }
 fun scheduleNextTimerRepeat(context: Context, notifId: Int, title: String, text: String, triggerAtMillis: Long) {
     val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-    val intent = Intent(context, DailyReportReceiver::class.java).apply {
-        putExtra("is_timer_alert", true)
+    val intent = Intent(context, TimerAlertReceiver::class.java).apply {
         putExtra("notif_id", notifId)
         putExtra("notif_title", title)
         putExtra("notif_text", text)
@@ -203,7 +200,7 @@ fun clearAllTimerRepeats(context: Context, prefs: SharedPreferences) {
     val activeRepeats = prefs.getStringSet("active_repeat_ids", emptySet()) ?: emptySet()
     for (idStr in activeRepeats) {
         val reqCode = idStr.toIntOrNull() ?: continue
-        val intent = Intent(context, DailyReportReceiver::class.java)
+        val intent = Intent(context, TimerAlertReceiver::class.java)
         val pi = PendingIntent.getBroadcast(
             context, reqCode, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -214,46 +211,11 @@ fun clearAllTimerRepeats(context: Context, prefs: SharedPreferences) {
     prefs.edit().remove("active_repeat_ids").apply()
 }
 
-fun scheduleDailyReport(context: Context, hour: Int, minute: Int, enabled: Boolean) {
-    val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-    val intent = Intent(context, DailyReportReceiver::class.java)
-    val pendingIntent = PendingIntent.getBroadcast(
-        context, REPORT_NOTIFICATION_ID, intent,
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-    )
-
-    if (!enabled) {
-        alarmManager.cancel(pendingIntent)
-        return
-    }
-
-    val calendar = Calendar.getInstance().apply {
-        set(Calendar.HOUR_OF_DAY, hour)
-        set(Calendar.MINUTE, minute)
-        set(Calendar.SECOND, 0)
-        set(Calendar.MILLISECOND, 0)
-        if (timeInMillis <= System.currentTimeMillis()) {
-            add(Calendar.DAY_OF_YEAR, 1)
-        }
-    }
-
-    alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, calendar.timeInMillis, pendingIntent)
-}
-
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         clearAllTimerRepeats(this, prefs)
-
-        if (!prefs.contains("report_enabled")) {
-            prefs.edit()
-                .putBoolean("report_enabled", true)
-                .putInt("report_hour", 21)
-                .putInt("report_minute", 0)
-                .apply()
-            scheduleDailyReport(this, 21, 0, true)
-        }
 
         setContent {
             MaterialTheme {
@@ -317,8 +279,9 @@ fun TaskTrackerApp() {
         saveAllTasks(prefs, updatedAllTasks)
     }
 
-    fun resetDayProgress(newDayKey: String) {
-        activeDayKey = newDayKey
+    // Сброс прогресса БЕЗ генерации новых карточек (для кнопки «Сбросить прогресс»)
+    fun resetCurrentProgressOnly() {
+        clearAllTimerRepeats(context, prefs)
         val resetTasks = allTasks.map { task ->
             if (task.timerEndAt > 0L) scheduleTaskTimerAlarm(context, task, 0, 0, 0L)
             task.copy(
@@ -331,21 +294,25 @@ fun TaskTrackerApp() {
         }
         skippedTodayIds = emptySet()
         showRewardCelebration = false
-        prefs.edit().remove("skipped_$newDayKey").apply()
-        saveAll(0, resetTasks, newDayKey)
-        todayTaskIds = getOrGenerateTodayTaskIds(prefs, newDayKey, resetTasks, forceRefresh = true)
+        prefs.edit().remove("skipped_$activeDayKey").apply()
+        saveAll(0, resetTasks, activeDayKey)
     }
-    // Проверка полуночи (00:00) при первом входе, если дата сменилась
+
+    // Полное обновление в полночь 00:00 (обнуление баланса + генерация новых карточек)
+    fun resetMidnightNewDay(newDayKey: String) {
+        activeDayKey = newDayKey
+        resetCurrentProgressOnly()
+        todayTaskIds = getOrGenerateTodayTaskIds(prefs, newDayKey, allTasks, forceRefresh = true)
+    }
     LaunchedEffect(Unit) {
         val savedDate = prefs.getString("active_day_key", "")
         if (savedDate.isNullOrEmpty()) {
             prefs.edit().putString("active_day_key", activeDayKey).apply()
         } else if (savedDate != activeDayKey) {
-            resetDayProgress(activeDayKey)
+            resetMidnightNewDay(activeDayKey)
         }
     }
 
-    // Ежесекундный цикл: отслеживание полуночи 00:00 и окончания таймеров
     LaunchedEffect(Unit) {
         while (true) {
             delay(1000L)
@@ -354,7 +321,7 @@ fun TaskTrackerApp() {
 
             val currentDay = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(current))
             if (currentDay != activeDayKey) {
-                resetDayProgress(currentDay)
+                resetMidnightNewDay(currentDay)
                 continue
             }
 
@@ -362,7 +329,7 @@ fun TaskTrackerApp() {
                 it.id in todayTaskIds && it.timerEndAt > 0L && current >= it.timerEndAt
             }
             if (finishedTimers.isNotEmpty()) {
-                playSoundSignal(context, isFinish = true)
+                playSoundSignal(context, AppSound.TIMER_FINISH)
                 var addedRub = 0
                 val updated = allTasks.map { task ->
                     if (task.id in todayTaskIds && task.timerEndAt > 0L && current >= task.timerEndAt) {
@@ -391,7 +358,6 @@ fun TaskTrackerApp() {
     var taskForAction by remember { mutableStateOf<TaskItem?>(null) }
     var taskForUndo by remember { mutableStateOf<TaskItem?>(null) }
     var showServiceMenu by remember { mutableStateOf(false) }
-    var showReportDialog by remember { mutableStateOf(false) }
 
     fun skipTaskForToday(taskId: String) {
         val updatedSkipped = skippedTodayIds + taskId
@@ -410,6 +376,7 @@ fun TaskTrackerApp() {
                     .orEmpty()
                 val imported = parseTasksFromLines(lines)
                 if (imported.isNotEmpty()) {
+                    clearAllTimerRepeats(context, prefs)
                     allTasks.forEach { if (it.timerEndAt > 0L) scheduleTaskTimerAlarm(context, it, 0, 0, 0L) }
                     skippedTodayIds = emptySet()
                     showRewardCelebration = false
@@ -432,12 +399,12 @@ fun TaskTrackerApp() {
         }
     }
 
-    // Нежно-розовый финальный экран награды («Забрать Деньги» -> «Я Получила»)
+    // Нежно-розовый экран награды («Забрать Деньги» -> «Я Получила» со звуком get_money.mp3)
     if (showRewardCelebration) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFFFFE4EC)) // Нежно-розовый фон экрана
+                .background(Color(0xFFFFE4EC))
                 .padding(24.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -454,7 +421,10 @@ fun TaskTrackerApp() {
                     textAlign = TextAlign.Center
                 )
                 Button(
-                    onClick = { showRewardCelebration = false },
+                    onClick = {
+                        playSoundSignal(context, AppSound.GET_MONEY)
+                        showRewardCelebration = false
+                    },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEC407A)),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -497,37 +467,23 @@ fun TaskTrackerApp() {
                                 text = { Text("Новые задания на день") },
                                 onClick = {
                                     showServiceMenu = false
-                                    val resetTasks = allTasks.map { task ->
-                                        if (task.timerEndAt > 0L) scheduleTaskTimerAlarm(context, task, 0, 0, 0L)
-                                        task.copy(
-                                            isCompleted = false,
-                                            timerEndAt = 0L,
-                                            lastCompletedAt = 0L,
-                                            activeTimerMinutes = null,
-                                            chosenRewardRub = null
-                                        )
-                                    }
-                                    skippedTodayIds = emptySet()
-                                    prefs.edit().remove("skipped_$activeDayKey").apply()
-                                    saveAll(totalBalanceRub, resetTasks)
-                                    todayTaskIds = getOrGenerateTodayTaskIds(prefs, activeDayKey, resetTasks, forceRefresh = true)
+                                    val previousIds = todayTaskIds
+                                    resetCurrentProgressOnly()
+                                    todayTaskIds = getOrGenerateTodayTaskIds(
+                                        prefs, activeDayKey, allTasks,
+                                        forceRefresh = true,
+                                        excludeIds = previousIds
+                                    )
                                 }
                             )
                             DropdownMenuItem(
                                 text = { Text("Сбросить прогресс") },
                                 onClick = {
                                     showServiceMenu = false
-                                    resetDayProgress(activeDayKey)
+                                    resetCurrentProgressOnly()
                                     android.widget.Toast.makeText(
                                         context, "Прогресс и баланс сброшены", android.widget.Toast.LENGTH_SHORT
                                     ).show()
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Ежедневный отчёт") },
-                                onClick = {
-                                    showServiceMenu = false
-                                    showReportDialog = true
                                 }
                             )
                             DropdownMenuItem(
@@ -552,7 +508,6 @@ fun TaskTrackerApp() {
             val onCooldown = isDaily && task.lastCompletedAt > 0L && (task.lastCompletedAt + DAILY_COOLDOWN_MS) > nowMillis
             if (isDaily) (onCooldown || task.lastCompletedAt > 0L) else task.isCompleted
         }
-
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -632,7 +587,6 @@ fun TaskTrackerApp() {
                 }
             }
         }
-
         // --- Диалог при нажатии на НЕВЫПОЛНЕННУЮ карточку ---
         taskForAction?.let { task ->
             val isDaily = task.group.equals(DAILY_GROUP_NAME, ignoreCase = true)
@@ -670,11 +624,10 @@ fun TaskTrackerApp() {
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         if (task.isChoiceTask) {
-                            // Кнопки выбора продолжительности и цены (например: 1 мин. — 100 ₽)
                             task.timerOptions.forEach { option ->
                                 Button(
                                     onClick = {
-                                        playSoundSignal(context, isFinish = false)
+                                        playSoundSignal(context, AppSound.TIMER_START)
                                         val endAt = System.currentTimeMillis() + (option.minutes * 60_000L)
                                         val updated = allTasks.map {
                                             if (it.id == task.id) {
@@ -700,7 +653,7 @@ fun TaskTrackerApp() {
                             val option = task.timerOptions.first()
                             Button(
                                 onClick = {
-                                    playSoundSignal(context, isFinish = false)
+                                    playSoundSignal(context, AppSound.TIMER_START)
                                     val endAt = System.currentTimeMillis() + (option.minutes * 60_000L)
                                     val updated = allTasks.map {
                                         if (it.id == task.id) {
@@ -747,7 +700,8 @@ fun TaskTrackerApp() {
                         }
 
                         TextButton(
-                            onClick = {                                skipTaskForToday(task.id)
+                            onClick = {
+                                skipTaskForToday(task.id)
                                 taskForAction = null
                             },
                             modifier = Modifier.fillMaxWidth()
@@ -758,7 +712,6 @@ fun TaskTrackerApp() {
                 }
             )
         }
-
         // --- Диалог при нажатии на ВЫПОЛНЕННУЮ карточку или активный таймер ---
         taskForUndo?.let { task ->
             val isDaily = task.group.equals(DAILY_GROUP_NAME, ignoreCase = true)
@@ -838,15 +791,9 @@ fun TaskTrackerApp() {
                 }
             )
         }
-
-        if (showReportDialog) {
-            DailyReportSettingsDialog(
-                prefs = prefs,
-                onDismiss = { showReportDialog = false }
-            )
-        }
     }
 }
+
 @Composable
 fun TaskCard(
     title: String,
@@ -912,84 +859,12 @@ fun TaskCard(
         }
     }
 }
-
-@Composable
-fun DailyReportSettingsDialog(
-    prefs: SharedPreferences,
-    onDismiss: () -> Unit
-) {
-    val context = LocalContext.current
-    var enabled by remember { mutableStateOf(prefs.getBoolean("report_enabled", true)) }
-    var hourText by remember { mutableStateOf(prefs.getInt("report_hour", 21).toString()) }
-    var minuteText by remember { mutableStateOf(prefs.getInt("report_minute", 0).toString().padStart(2, '0')) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Ежедневный отчёт") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Включить оповещение")
-                    Switch(checked = enabled, onCheckedChange = { enabled = it })
-                }
-                if (enabled) {
-                    Text("Время уведомления (часы и минуты):", style = MaterialTheme.typography.bodySmall)
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = hourText,
-                            onValueChange = { if (it.length <= 2) hourText = it.filter(Char::isDigit) },
-                            label = { Text("Часы") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f),
-                            singleLine = true
-                        )
-                        Text(":", style = MaterialTheme.typography.titleLarge)
-                        OutlinedTextField(
-                            value = minuteText,
-                            onValueChange = { if (it.length <= 2) minuteText = it.filter(Char::isDigit) },
-                            label = { Text("Минуты") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f),
-                            singleLine = true
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(onClick = {
-                val h = (hourText.toIntOrNull() ?: 21).coerceIn(0, 23)
-                val m = (minuteText.toIntOrNull() ?: 0).coerceIn(0, 59)
-                prefs.edit()
-                    .putBoolean("report_enabled", enabled)
-                    .putInt("report_hour", h)
-                    .putInt("report_minute", m)
-                    .apply()
-                scheduleDailyReport(context, h, m, enabled)
-                onDismiss()
-            }) {
-                Text("Сохранить")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Отмена")
-            }
-        }
-    )
-}
 fun getOrGenerateTodayTaskIds(
     prefs: SharedPreferences,
     todayKey: String,
     allTasks: List<TaskItem>,
-    forceRefresh: Boolean = false
+    forceRefresh: Boolean = false,
+    excludeIds: Set<String> = emptySet()
 ): Set<String> {
     val savedDate = prefs.getString("today_tasks_date", "")
     val savedIds = prefs.getStringSet("today_tasks_ids", null)
@@ -1000,15 +875,20 @@ fun getOrGenerateTodayTaskIds(
     val grouped = allTasks.groupBy { it.group }
     val selected = mutableListOf<String>()
 
+    fun pickFromGroup(items: List<TaskItem>): String? {
+        val fresh = items.filter { it.id !in excludeIds }
+        return (fresh.ifEmpty { items }).randomOrNull()?.id
+    }
+
     val dailyGroupKey = grouped.keys.firstOrNull { it.equals(DAILY_GROUP_NAME, ignoreCase = true) }
     if (dailyGroupKey != null) {
-        grouped[dailyGroupKey]?.randomOrNull()?.id?.let { selected.add(it) }
+        grouped[dailyGroupKey]?.let { pickFromGroup(it) }?.let { selected.add(it) }
     }
 
     val otherGroupKeys = grouped.keys.filter { it != dailyGroupKey }.shuffled()
     for (gKey in otherGroupKeys) {
         if (selected.size >= MAX_DAILY_TASKS) break
-        grouped[gKey]?.randomOrNull()?.id?.let { selected.add(it) }
+        grouped[gKey]?.let { pickFromGroup(it) }?.let { selected.add(it) }
     }
 
     val selectedSet = selected.toSet()
@@ -1023,7 +903,6 @@ fun parseTimerOptions(rawFifthCol: String?, defaultReward: Int): List<TimerOptio
     val cleaned = rawFifthCol?.trim().orEmpty()
     if (cleaned.isEmpty()) return emptyList()
 
-    // Поддержка формата пар "1-100,3-300" (минуты-рубли через запятую)
     if (cleaned.contains("-")) {
         return cleaned.split(",").mapNotNull { pairStr ->
             val pairParts = pairStr.trim().split("-")
@@ -1035,7 +914,6 @@ fun parseTimerOptions(rawFifthCol: String?, defaultReward: Int): List<TimerOptio
         }
     }
 
-    // Поддержка одиночного числа минут (например "10") с основной наградой из 4-й колонки
     val singleMins = cleaned.toIntOrNull()
     return if (singleMins != null && singleMins > 0) {
         listOf(TimerOption(minutes = singleMins, rewardRub = defaultReward))
@@ -1136,4 +1014,3 @@ fun loadOrInitAllTasks(context: Context, prefs: SharedPreferences): List<TaskIte
     saveAllTasks(prefs, initialTasks)
     return initialTasks
 }
-
