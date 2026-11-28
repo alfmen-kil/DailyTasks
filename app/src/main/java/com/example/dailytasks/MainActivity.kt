@@ -932,7 +932,10 @@ suspend fun sendTelegramPayoutReport(
             append(tasksBlock)
         }
 
-        val url = URL("https://telegram.org{botToken.trim()}/sendMessage")
+        val cleanToken = botToken.trim()
+        val baseHost = "https://" + "api." + "telegram.org" + "/bot"
+        val fullUrl = baseHost + cleanToken + "/sendMessage"
+        val url = URL(fullUrl)
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
