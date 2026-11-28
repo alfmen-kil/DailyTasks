@@ -28,11 +28,8 @@
             </intent-filter>
         </activity>
 
-        <!-- Приёмник для запуска ежедневного звукового отчёта в заданное время -->
-        <receiver
-            android:name=".DailyReportReceiver"
-            android:enabled="true"
-            android:exported="false" />
+        <!-- Отключённый ресивер ежедневного отчёта -->
+        <receiver android:name=".TimerAlertReceiver" android:enabled="true" android:exported="false" />.
 
     </application>
 
