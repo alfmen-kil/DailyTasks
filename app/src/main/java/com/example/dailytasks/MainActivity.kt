@@ -41,9 +41,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -79,8 +85,8 @@ data class TaskItem(
 const val DAILY_GROUP_NAME = "Повседневные"
 const val DAILY_COOLDOWN_MS = 30 * 60_000L
 const val MAX_DAILY_TASKS = 5
-const val TIMER_CHANNEL_ID = "daily_tasks_user_melody_v2"
-const val PREFS_NAME = "dailytasks_rub_prefs_v9"
+const val TIMER_CHANNEL_ID = "daily_tasks_final_channel_v1"
+const val PREFS_NAME = "dailytasks_final_prefs_v1"
 
 fun getUserSoundUri(context: Context, sound: AppSound): Uri {
     val resId = context.resources.getIdentifier(sound.resName, "raw", context.packageName)
@@ -140,7 +146,7 @@ fun showLoudNotification(context: Context, notifId: Int, title: String, text: St
             "Уведомления таймера",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "Всплывающие уведомления с вашей мелодией"
+            description = "Всплывающие уведомления со звуком"
             enableVibration(true)
             setSound(finishSoundUri, audioAttr)
         }
@@ -358,6 +364,7 @@ fun TaskTrackerApp() {
     var taskForAction by remember { mutableStateOf<TaskItem?>(null) }
     var taskForUndo by remember { mutableStateOf<TaskItem?>(null) }
     var showServiceMenu by remember { mutableStateOf(false) }
+    var showTelegramSettings by remember { mutableStateOf(false) }
 
     fun skipTaskForToday(taskId: String) {
         val updatedSkipped = skippedTodayIds + taskId
@@ -398,8 +405,6 @@ fun TaskTrackerApp() {
             }
         }
     }
-
-    // Нежно-розовый экран награды («Забрать Деньги» -> «Я Получила» со звуком get_money.mp3)
     if (showRewardCelebration) {
         Box(
             modifier = Modifier
@@ -423,6 +428,31 @@ fun TaskTrackerApp() {
                 Button(
                     onClick = {
                         playSoundSignal(context, AppSound.GET_MONEY)
+                        val token = prefs.getString("tg_bot_token", "") ?: ""
+                        val chatId = prefs.getString("tg_chat_id", "") ?: ""
+                        val details = prefs.getString("tg_payout_details", "") ?: ""
+
+                        if (token.isNotBlank() && chatId.isNotBlank()) {
+                            val doneTitles = allTasks
+                                .filter { it.id in todayTaskIds && it.id !in skippedTodayIds }
+                                .map { "${it.title} (+${it.effectiveReward} ₽)" }
+
+                            MainScope().launch {
+                                val res = sendTelegramPayoutReport(
+                                    botToken = token,
+                                    chatId = chatId,
+                                    payoutDetails = details,
+                                    totalRub = totalBalanceRub,
+                                    completedTitles = doneTitles
+                                )
+                                val toastText = if (res.isSuccess) {
+                                    "Отчёт отправлен в Telegram!"
+                                } else {
+                                    "Не удалось отправить: ${res.exceptionOrNull()?.message}"
+                                }
+                                android.widget.Toast.makeText(context, toastText, android.widget.Toast.LENGTH_LONG).show()
+                            }
+                        }
                         showRewardCelebration = false
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEC407A)),
@@ -487,6 +517,13 @@ fun TaskTrackerApp() {
                                 }
                             )
                             DropdownMenuItem(
+                                text = { Text("Настройки Telegram") },
+                                onClick = {
+                                    showServiceMenu = false
+                                    showTelegramSettings = true
+                                }
+                            )
+                            DropdownMenuItem(
                                 text = { Text("Загрузить задачи из файла") },
                                 onClick = {
                                     showServiceMenu = false
@@ -508,6 +545,7 @@ fun TaskTrackerApp() {
             val onCooldown = isDaily && task.lastCompletedAt > 0L && (task.lastCompletedAt + DAILY_COOLDOWN_MS) > nowMillis
             if (isDaily) (onCooldown || task.lastCompletedAt > 0L) else task.isCompleted
         }
+
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -587,7 +625,6 @@ fun TaskTrackerApp() {
                 }
             }
         }
-        // --- Диалог при нажатии на НЕВЫПОЛНЕННУЮ карточку ---
         taskForAction?.let { task ->
             val isDaily = task.group.equals(DAILY_GROUP_NAME, ignoreCase = true)
 
@@ -712,7 +749,6 @@ fun TaskTrackerApp() {
                 }
             )
         }
-        // --- Диалог при нажатии на ВЫПОЛНЕННУЮ карточку или активный таймер ---
         taskForUndo?.let { task ->
             val isDaily = task.group.equals(DAILY_GROUP_NAME, ignoreCase = true)
             val isTimerRunning = task.timerEndAt > System.currentTimeMillis()
@@ -791,6 +827,13 @@ fun TaskTrackerApp() {
                 }
             )
         }
+
+        if (showTelegramSettings) {
+            TelegramSettingsDialog(
+                prefs = prefs,
+                onDismiss = { showTelegramSettings = false }
+            )
+        }
     }
 }
 
@@ -858,6 +901,123 @@ fun TaskCard(
             }
         }
     }
+}
+suspend fun sendTelegramPayoutReport(
+    botToken: String,
+    chatId: String,
+    payoutDetails: String,
+    totalRub: Int,
+    completedTitles: List<String>
+): Result<Unit> = withContext(Dispatchers.IO) {
+    try {
+        if (botToken.isBlank() || chatId.isBlank()) {
+            return@withContext Result.failure(Exception("Не указан токен или Chat ID в настройках"))
+        }
+
+        val tasksBlock = if (completedTitles.isNotEmpty()) {
+            completedTitles.joinToString("\n") { "• $it" }
+        } else {
+            "• Все задания дня выполнены"
+        }
+
+        val messageText = buildString {
+            appendLine("🎉 Задания дня выполнены!")
+            appendLine()
+            appendLine("💰 К выплате: $totalRub ₽")
+            if (payoutDetails.isNotBlank()) {
+                appendLine("💳 Куда перевести: $payoutDetails")
+            }
+            appendLine()
+            appendLine("Выполнено сегодня:")
+            append(tasksBlock)
+        }
+
+        val url = URL("https://telegram.org{botToken.trim()}/sendMessage")
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            doOutput = true
+            connectTimeout = 10_000
+            readTimeout = 10_000
+        }
+
+        val jsonBody = JSONObject().apply {
+            put("chat_id", chatId.trim())
+            put("text", messageText)
+        }.toString()
+
+        conn.outputStream.use { os ->
+            os.write(jsonBody.toByteArray(Charsets.UTF_8))
+        }
+
+        val code = conn.responseCode
+        conn.disconnect()
+
+        if (code in 200..299) {
+            Result.success(Unit)
+        } else {
+            Result.failure(Exception("Ошибка Telegram API: код $code"))
+        }
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+}
+
+@Composable
+fun TelegramSettingsDialog(
+    prefs: SharedPreferences,
+    onDismiss: () -> Unit
+) {
+    var token by remember { mutableStateOf(prefs.getString("tg_bot_token", "") ?: "") }
+    var chatId by remember { mutableStateOf(prefs.getString("tg_chat_id", "") ?: "") }
+    var cardDetails by remember { mutableStateOf(prefs.getString("tg_payout_details", "") ?: "") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Настройки Telegram") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = token,
+                    onValueChange = { token = it },
+                    label = { Text("Токен бота (от @BotFather)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = chatId,
+                    onValueChange = { chatId = it },
+                    label = { Text("Chat ID спонсора") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = cardDetails,
+                    onValueChange = { cardDetails = it },
+                    label = { Text("Телефон / банк для СБП (необязательно)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                prefs.edit()
+                    .putString("tg_bot_token", token.trim())
+                    .putString("tg_chat_id", chatId.trim())
+                    .putString("tg_payout_details", cardDetails.trim())
+                    .apply()
+                onDismiss()
+            }) {
+                Text("Сохранить")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Отмена")
+            }
+        }
+    )
 }
 fun getOrGenerateTodayTaskIds(
     prefs: SharedPreferences,
