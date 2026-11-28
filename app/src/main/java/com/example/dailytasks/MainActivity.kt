@@ -75,7 +75,8 @@ data class TaskItem(
     val chosenRewardRub: Int? = null,
     val timerEndAt: Long = 0L,
     val isCompleted: Boolean = false,
-    val lastCompletedAt: Long = 0L
+    val lastCompletedAt: Long = 0L,
+    val isGolden: Boolean = false
 ) {
     val isChoiceTask: Boolean get() = timerOptions.size > 1
     val hasTimer: Boolean get() = timerOptions.isNotEmpty()
@@ -83,10 +84,18 @@ data class TaskItem(
 }
 
 const val DAILY_GROUP_NAME = "Повседневные"
+const val GOLDEN_GROUP_NAME = "Золотая карточка"
 const val DAILY_COOLDOWN_MS = 30 * 60_000L
 const val MAX_DAILY_TASKS = 5
 const val TIMER_CHANNEL_ID = "daily_tasks_final_channel_v1"
 const val PREFS_NAME = "dailytasks_final_prefs_v1"
+const val BTN_CREATE_GOLDEN = "✨ Создать Золотую карточку"
+
+fun buildTelegramApiUrl(botToken: String, method: String): URL {
+    val cleanToken = botToken.trim()
+    val baseHost = "https://" + "api." + "telegram.org" + "/bot"
+    return URL(baseHost + cleanToken + "/" + method)
+}
 
 fun getUserSoundUri(context: Context, sound: AppSound): Uri {
     val resId = context.resources.getIdentifier(sound.resName, "raw", context.packageName)
@@ -285,7 +294,7 @@ fun TaskTrackerApp() {
         saveAllTasks(prefs, updatedAllTasks)
     }
 
-    // Сброс прогресса БЕЗ генерации новых карточек (для кнопки «Сбросить прогресс»)
+    // Сброс прогресса БЕЗ удаления карточек (оставляет текущие, включая Золотые)
     fun resetCurrentProgressOnly() {
         clearAllTimerRepeats(context, prefs)
         val resetTasks = allTasks.map { task ->
@@ -304,11 +313,25 @@ fun TaskTrackerApp() {
         saveAll(0, resetTasks, activeDayKey)
     }
 
-    // Полное обновление в полночь 00:00 (обнуление баланса + генерация новых карточек)
+    // Полное обновление в 00:00 (удаляем вчерашние Золотые карточки + генерируем новый день)
     fun resetMidnightNewDay(newDayKey: String) {
         activeDayKey = newDayKey
-        resetCurrentProgressOnly()
-        todayTaskIds = getOrGenerateTodayTaskIds(prefs, newDayKey, allTasks, forceRefresh = true)
+        clearAllTimerRepeats(context, prefs)
+        val cleanedTasks = allTasks.filter { !it.isGolden }.map { task ->
+            if (task.timerEndAt > 0L) scheduleTaskTimerAlarm(context, task, 0, 0, 0L)
+            task.copy(
+                isCompleted = false,
+                timerEndAt = 0L,
+                lastCompletedAt = 0L,
+                activeTimerMinutes = null,
+                chosenRewardRub = null
+            )
+        }
+        skippedTodayIds = emptySet()
+        showRewardCelebration = false
+        prefs.edit().remove("skipped_$newDayKey").apply()
+        saveAll(0, cleanedTasks, newDayKey)
+        todayTaskIds = getOrGenerateTodayTaskIds(prefs, newDayKey, cleanedTasks, forceRefresh = true)
     }
     LaunchedEffect(Unit) {
         val savedDate = prefs.getString("active_day_key", "")
@@ -319,6 +342,35 @@ fun TaskTrackerApp() {
         }
     }
 
+    // Фоновый опрос Telegram каждые 3 секунды: приём Золотых карточек от спонсора
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(3000L)
+            val token = prefs.getString("tg_bot_token", "") ?: ""
+            val chatId = prefs.getString("tg_chat_id", "") ?: ""
+            if (token.isNotBlank() && chatId.isNotBlank()) {
+                val newGoldenTasks = pollTelegramGoldenCards(prefs, token, chatId)
+                if (newGoldenTasks.isNotEmpty()) {
+                    playSoundSignal(context, AppSound.TIMER_START)
+                    val updatedAll = allTasks + newGoldenTasks
+                    val updatedTodayIds = todayTaskIds + newGoldenTasks.map { it.id }
+                    todayTaskIds = updatedTodayIds
+                    prefs.edit().putStringSet("today_tasks_ids", updatedTodayIds).apply()
+                    saveAll(totalBalanceRub, updatedAll)
+
+                    val titles = newGoldenTasks.joinToString(", ") { it.title }
+                    showLoudNotification(
+                        context,
+                        (System.currentTimeMillis() % 100000).toInt(),
+                        "✨ Новая Золотая карточка!",
+                        titles
+                    )
+                }
+            }
+        }
+    }
+
+    // Ежесекундный цикл: отслеживание полуночи 00:00 и окончания таймеров
     LaunchedEffect(Unit) {
         while (true) {
             delay(1000L)
@@ -360,11 +412,11 @@ fun TaskTrackerApp() {
             }
         }
     }
-
     var taskForAction by remember { mutableStateOf<TaskItem?>(null) }
     var taskForUndo by remember { mutableStateOf<TaskItem?>(null) }
     var showServiceMenu by remember { mutableStateOf(false) }
     var showTelegramSettings by remember { mutableStateOf(false) }
+    var pendingRetryReport by remember { mutableStateOf<Pair<Int, List<String>>?>(null) }
 
     fun skipTaskForToday(taskId: String) {
         val updatedSkipped = skippedTodayIds + taskId
@@ -405,6 +457,7 @@ fun TaskTrackerApp() {
             }
         }
     }
+
     if (showRewardCelebration) {
         Box(
             modifier = Modifier
@@ -436,21 +489,23 @@ fun TaskTrackerApp() {
                             val doneTitles = allTasks
                                 .filter { it.id in todayTaskIds && it.id !in skippedTodayIds }
                                 .map { "${it.title} (+${it.effectiveReward} ₽)" }
+                            val earnedAmount = totalBalanceRub
 
                             MainScope().launch {
                                 val res = sendTelegramPayoutReport(
                                     botToken = token,
                                     chatId = chatId,
                                     payoutDetails = details,
-                                    totalRub = totalBalanceRub,
+                                    totalRub = earnedAmount,
                                     completedTitles = doneTitles
                                 )
-                                val toastText = if (res.isSuccess) {
-                                    "Отчёт отправлен в Telegram!"
+                                if (res.isSuccess) {
+                                    android.widget.Toast.makeText(
+                                        context, "Отчёт отправлен в Telegram!", android.widget.Toast.LENGTH_LONG
+                                    ).show()
                                 } else {
-                                    "Не удалось отправить: ${res.exceptionOrNull()?.message}"
+                                    pendingRetryReport = Pair(earnedAmount, doneTitles)
                                 }
-                                android.widget.Toast.makeText(context, toastText, android.widget.Toast.LENGTH_LONG).show()
                             }
                         }
                         showRewardCelebration = false
@@ -498,9 +553,22 @@ fun TaskTrackerApp() {
                                 onClick = {
                                     showServiceMenu = false
                                     val previousIds = todayTaskIds
-                                    resetCurrentProgressOnly()
+                                    clearAllTimerRepeats(context, prefs)
+                                    val regularReset = allTasks.filter { !it.isGolden }.map { task ->
+                                        if (task.timerEndAt > 0L) scheduleTaskTimerAlarm(context, task, 0, 0, 0L)
+                                        task.copy(
+                                            isCompleted = false,
+                                            timerEndAt = 0L,
+                                            lastCompletedAt = 0L,
+                                            activeTimerMinutes = null,
+                                            chosenRewardRub = null
+                                        )
+                                    }
+                                    skippedTodayIds = emptySet()
+                                    prefs.edit().remove("skipped_$activeDayKey").apply()
+                                    saveAll(totalBalanceRub, regularReset)
                                     todayTaskIds = getOrGenerateTodayTaskIds(
-                                        prefs, activeDayKey, allTasks,
+                                        prefs, activeDayKey, regularReset,
                                         forceRefresh = true,
                                         excludeIds = previousIds
                                     )
@@ -588,6 +656,7 @@ fun TaskTrackerApp() {
                     priceLabel = priceLabel,
                     isDone = isDone,
                     isSkipped = isSkipped,
+                    isGolden = task.isGolden,
                     isTimerRunning = isTimerRunning,
                     onCooldown = onCooldown,
                     timerText = activeTimerText,
@@ -828,6 +897,48 @@ fun TaskTrackerApp() {
             )
         }
 
+        pendingRetryReport?.let { (amountToSend, titlesToSend) ->
+            AlertDialog(
+                onDismissRequest = { pendingRetryReport = null },
+                title = { Text("Не удалось отправить отчёт") },
+                text = {
+                    Text("Проверьте, включён ли VPN и подключение к интернету, затем нажмите «Повторить отправку».")
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        val token = prefs.getString("tg_bot_token", "") ?: ""
+                        val chatId = prefs.getString("tg_chat_id", "") ?: ""
+                        val details = prefs.getString("tg_payout_details", "") ?: ""
+                        pendingRetryReport = null
+
+                        MainScope().launch {
+                            val res = sendTelegramPayoutReport(
+                                botToken = token,
+                                chatId = chatId,
+                                payoutDetails = details,
+                                totalRub = amountToSend,
+                                completedTitles = titlesToSend
+                            )
+                            if (res.isSuccess) {
+                                android.widget.Toast.makeText(
+                                    context, "Отчёт отправлен в Telegram!", android.widget.Toast.LENGTH_LONG
+                                ).show()
+                            } else {
+                                pendingRetryReport = Pair(amountToSend, titlesToSend)
+                            }
+                        }
+                    }) {
+                        Text("Повторить отправку")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingRetryReport = null }) {
+                        Text("Закрыть")
+                    }
+                }
+            )
+        }
+
         if (showTelegramSettings) {
             TelegramSettingsDialog(
                 prefs = prefs,
@@ -843,6 +954,7 @@ fun TaskCard(
     priceLabel: String,
     isDone: Boolean,
     isSkipped: Boolean,
+    isGolden: Boolean,
     isTimerRunning: Boolean,
     onCooldown: Boolean,
     timerText: String?,
@@ -851,12 +963,13 @@ fun TaskCard(
     val cardColor = when {
         isSkipped -> Color(0xFFE0E0E0)
         isDone -> Color(0xFFAEE571)
+        isGolden -> Color(0xFFFFD54F)
         else -> MaterialTheme.colorScheme.surfaceVariant
     }
 
     val contentColor = when {
         isSkipped -> Color(0xFF9E9E9E)
-        isDone -> Color.Black
+        isDone || isGolden -> Color.Black
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
@@ -876,7 +989,7 @@ fun TaskCard(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Medium,
+                fontWeight = if (isGolden) FontWeight.Bold else FontWeight.Medium,
                 color = contentColor,
                 modifier = Modifier.weight(1f).padding(end = 8.dp)
             )
@@ -896,12 +1009,47 @@ fun TaskCard(
                     text = priceLabel,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = if (isDone || isSkipped) contentColor else MaterialTheme.colorScheme.primary
+                    color = when {
+                        isDone || isSkipped -> contentColor
+                        isGolden -> Color(0xFF6D4C00)
+                        else -> MaterialTheme.colorScheme.primary
+                    }
                 )
             }
         }
     }
 }
+fun sendTelegramMessageSync(botToken: String, chatId: String, text: String, withMenuButton: Boolean = true): Boolean {
+    return try {
+        val url = buildTelegramApiUrl(botToken, "sendMessage")
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            doOutput = true
+            connectTimeout = 10_000
+            readTimeout = 10_000
+        }
+        val body = JSONObject().apply {
+            put("chat_id", chatId.trim())
+            put("text", text)
+            if (withMenuButton) {
+                val btnRow = JSONArray().put(JSONObject().put("text", BTN_CREATE_GOLDEN))
+                val keyboard = JSONArray().put(btnRow)
+                put("reply_markup", JSONObject().apply {
+                    put("keyboard", keyboard)
+                    put("resize_keyboard", true)
+                })
+            }
+        }.toString()
+        conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+        val code = conn.responseCode
+        conn.disconnect()
+        code in 200..299
+    } catch (_: Exception) {
+        false
+    }
+}
+
 suspend fun sendTelegramPayoutReport(
     botToken: String,
     chatId: String,
@@ -911,67 +1059,179 @@ suspend fun sendTelegramPayoutReport(
 ): Result<Unit> = withContext(Dispatchers.IO) {
     try {
         if (botToken.isBlank() || chatId.isBlank()) {
-            return@withContext Result.failure(Exception("Не указан токен или Chat ID в настройках"))
+            return@withContext Result.failure(Exception("Не указан токен или Chat ID"))
         }
-
         val tasksBlock = if (completedTitles.isNotEmpty()) {
             completedTitles.joinToString("\n") { "• $it" }
         } else {
             "• Все задания дня выполнены"
         }
-
+        val resolvedPaymentInfo = payoutDetails.trim().replace("[SUM]", totalRub.toString())
         val messageText = buildString {
             appendLine("🎉 Задания дня выполнены!")
             appendLine()
             appendLine("💰 К выплате: $totalRub ₽")
-            if (payoutDetails.isNotBlank()) {
-                appendLine("💳 Куда перевести: $payoutDetails")
+            if (resolvedPaymentInfo.isNotBlank()) {
+                if (resolvedPaymentInfo.startsWith("http://") || resolvedPaymentInfo.startsWith("https://")) {
+                    appendLine("🔗 Ссылка для оплаты:")
+                    appendLine(resolvedPaymentInfo)
+                } else {
+                    appendLine("💳 Куда перевести: $resolvedPaymentInfo")
+                }
             }
             appendLine()
             appendLine("Выполнено сегодня:")
             append(tasksBlock)
         }
-
-        val cleanToken = botToken.trim()
-        val baseHost = "https://" + "api." + "telegram.org" + "/bot"
-        val fullUrl = baseHost + cleanToken + "/sendMessage"
-        val url = URL(fullUrl)
-        val conn = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            doOutput = true
-            connectTimeout = 10_000
-            readTimeout = 10_000
-        }
-
-        val jsonBody = JSONObject().apply {
-            put("chat_id", chatId.trim())
-            put("text", messageText)
-        }.toString()
-
-        conn.outputStream.use { os ->
-            os.write(jsonBody.toByteArray(Charsets.UTF_8))
-        }
-
-        val code = conn.responseCode
-        conn.disconnect()
-
-        if (code in 200..299) {
-            Result.success(Unit)
-        } else {
-            Result.failure(Exception("Ошибка Telegram API: код $code"))
-        }
+        val ok = sendTelegramMessageSync(botToken, chatId, messageText, withMenuButton = true)
+        if (ok) Result.success(Unit) else Result.failure(Exception("Ошибка сети или API Telegram"))
     } catch (e: Exception) {
         Result.failure(e)
     }
 }
 
+suspend fun pollTelegramGoldenCards(
+    prefs: SharedPreferences,
+    botToken: String,
+    allowedChatId: String
+): List<TaskItem> = withContext(Dispatchers.IO) {
+    val createdTasks = mutableListOf<TaskItem>()
+    try {
+        val lastOffset = prefs.getLong("tg_update_offset", 0L)
+        val url = buildTelegramApiUrl(botToken, "getUpdates?offset=$lastOffset&timeout=1")
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 5_000
+            readTimeout = 5_000
+        }
+        if (conn.responseCode !in 200..299) {
+            conn.disconnect()
+            return@withContext emptyList()
+        }
+        val responseStr = conn.inputStream.bufferedReader(Charsets.UTF_8).readText()
+        conn.disconnect()
+
+        val root = JSONObject(responseStr)
+        if (!root.optBoolean("ok", false)) return@withContext emptyList()
+        val results = root.optJSONArray("result") ?: return@withContext emptyList()
+        var maxUpdateId = lastOffset - 1
+
+        for (i in 0 until results.length()) {
+            val upd = results.getJSONObject(i)
+            val updId = upd.optLong("update_id", 0L)
+            if (updId > maxUpdateId) maxUpdateId = updId
+
+            val msg = upd.optJSONObject("message") ?: continue
+            val chatObj = msg.optJSONObject("chat") ?: continue
+            val incomingChatId = chatObj.optLong("id", 0L).toString()
+            if (incomingChatId != allowedChatId.trim()) continue
+
+            val text = msg.optString("text", "").trim()
+            if (text.isEmpty()) continue
+
+            val step = prefs.getInt("tg_wizard_step", 0)
+
+            // Быстрый ввод одной строкой: Название | Описание | Сумма | Таймер(или 1-100,3-300)
+            if (text.contains("|")) {
+                val parts = text.split("|")
+                if (parts.size >= 3) {
+                    val title = parts.getOrNull(0)?.trim().orEmpty()
+                    val desc = parts.getOrNull(1)?.trim().orEmpty().let { if (it == "-") "" else it }
+                    val reward = parts.getOrNull(2)?.trim()?.toIntOrNull() ?: 0
+                    val fifthCol = parts.getOrNull(3)?.trim().let { if (it == "-") "" else it }
+                    val options = parseTimerOptions(fifthCol, reward)
+                    if (title.isNotEmpty() && (reward > 0 || options.isNotEmpty())) {
+                        createdTasks.add(
+                            TaskItem(
+                                id = UUID.randomUUID().toString(),
+                                group = GOLDEN_GROUP_NAME,
+                                title = title,
+                                description = desc,
+                                rewardRub = reward,
+                                timerOptions = options,
+                                isGolden = true
+                            )
+                        )
+                        prefs.edit().putInt("tg_wizard_step", 0).apply()
+                        sendTelegramMessageSync(botToken, allowedChatId, "✨ Золотая карточка «$title» отправлена!")
+                    } else {
+                        sendTelegramMessageSync(botToken, allowedChatId, "Ошибка формата. Укажите сумму > 0 или тарифы вида 1-100,3-300.")
+                    }
+                }
+                continue
+            }
+
+            if (text == "/start" || text == "/menu") {
+                prefs.edit().putInt("tg_wizard_step", 0).apply()
+                sendTelegramMessageSync(botToken, allowedChatId, "Бот готов! Нажмите кнопку ниже, чтобы создать Золотую карточку на день:")
+                continue
+            }
+
+            if (text == BTN_CREATE_GOLDEN) {
+                prefs.edit().putInt("tg_wizard_step", 1).apply()
+                sendTelegramMessageSync(botToken, allowedChatId, "1/4. Введите название Золотой карточки:")
+                continue
+            }
+
+            when (step) {
+                1 -> {
+                    prefs.edit().putString("tg_wiz_title", text).putInt("tg_wizard_step", 2).apply()
+                    sendTelegramMessageSync(botToken, allowedChatId, "2/4. Введите описание (или отправьте «-», если без описания):")
+                }
+                2 -> {
+                    val desc = if (text == "-") "" else text
+                    prefs.edit().putString("tg_wiz_desc", desc).putInt("tg_wizard_step", 3).apply()
+                    sendTelegramMessageSync(botToken, allowedChatId, "3/4. Введите сумму награды в рублях (или 0, если цена зависит от времени на следующем шаге):")
+                }
+                3 -> {
+                    val reward = text.toIntOrNull()
+                    if (reward == null || reward < 0) {
+                        sendTelegramMessageSync(botToken, allowedChatId, "Введите число (например, 500 или 0):")
+                    } else {
+                        prefs.edit().putInt("tg_wiz_reward", reward).putInt("tg_wizard_step", 4).apply()
+                        sendTelegramMessageSync(botToken, allowedChatId, "4/4. Введите таймер в минутах (например: 10), тарифы (например: 1-100,3-300) или «-», если без таймера:")
+                    }
+                }
+                4 -> {
+                    val title = prefs.getString("tg_wiz_title", "") ?: ""
+                    val desc = prefs.getString("tg_wiz_desc", "") ?: ""
+                    val reward = prefs.getInt("tg_wiz_reward", 0)
+                    val fifthCol = if (text == "-") "" else text
+                    val options = parseTimerOptions(fifthCol, reward)
+
+                    if (reward <= 0 && options.isEmpty()) {
+                        sendTelegramMessageSync(botToken, allowedChatId, "Сумма равна 0, поэтому нужно указать тарифы (например: 1-100,3-300). Попробуйте ещё раз:")
+                    } else {
+                        createdTasks.add(
+                            TaskItem(
+                                id = UUID.randomUUID().toString(),
+                                group = GOLDEN_GROUP_NAME,
+                                title = title,
+                                description = desc,
+                                rewardRub = reward,
+                                timerOptions = options,
+                                isGolden = true
+                            )
+                        )
+                        prefs.edit().putInt("tg_wizard_step", 0).apply()
+                        sendTelegramMessageSync(botToken, allowedChatId, "✨ Золотая карточка «$title» создана и отправлена в приложение!")
+                    }
+                }
+            }
+        }
+
+        if (maxUpdateId >= lastOffset) {
+            prefs.edit().putLong("tg_update_offset", maxUpdateId + 1).apply()
+        }
+    } catch (_: Exception) {
+    }
+    createdTasks
+}
 @Composable
 fun TelegramSettingsDialog(
     prefs: SharedPreferences,
     onDismiss: () -> Unit
 ) {
-    val context = LocalContext.current
     var token by remember { mutableStateOf(prefs.getString("tg_bot_token", "") ?: "") }
     var chatId by remember { mutableStateOf(prefs.getString("tg_chat_id", "") ?: "") }
     var cardDetails by remember { mutableStateOf(prefs.getString("tg_payout_details", "") ?: "") }
@@ -999,7 +1259,7 @@ fun TelegramSettingsDialog(
                 OutlinedTextField(
                     value = cardDetails,
                     onValueChange = { cardDetails = it },
-                    label = { Text("Телефон / банк для СБП (необязательно)") },
+                    label = { Text("Ссылка для оплаты или карта/СБП") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1016,9 +1276,9 @@ fun TelegramSettingsDialog(
                                 completedTitles = listOf("Тестовое задание (+100 ₽)")
                             )
                             testStatus = if (res.isSuccess) {
-                                "Успешно доставлено в Telegram!"
+                                "Успешно! Кнопка «Создать Золотую карточку» отправлена в чат."
                             } else {
-                                "Ошибка: ${res.exceptionOrNull()?.javaClass?.simpleName} — ${res.exceptionOrNull()?.message}"
+                                "Ошибка: проверьте VPN, токен и Chat ID."
                             }
                         }
                     },
@@ -1038,11 +1298,23 @@ fun TelegramSettingsDialog(
         },
         confirmButton = {
             Button(onClick = {
+                val cleanTok = token.trim()
+                val cleanChat = chatId.trim()
                 prefs.edit()
-                    .putString("tg_bot_token", token.trim())
-                    .putString("tg_chat_id", chatId.trim())
+                    .putString("tg_bot_token", cleanTok)
+                    .putString("tg_chat_id", cleanChat)
                     .putString("tg_payout_details", cardDetails.trim())
                     .apply()
+                if (cleanTok.isNotBlank() && cleanChat.isNotBlank()) {
+                    MainScope().launch(Dispatchers.IO) {
+                        sendTelegramMessageSync(
+                            cleanTok,
+                            cleanChat,
+                            "Связь с приложением настроена! Нажмите кнопку ниже, чтобы создать Золотую карточку на день:",
+                            withMenuButton = true
+                        )
+                    }
+                }
                 onDismiss()
             }) {
                 Text("Сохранить")
@@ -1068,7 +1340,8 @@ fun getOrGenerateTodayTaskIds(
         return savedIds.toSet()
     }
 
-    val grouped = allTasks.groupBy { it.group }
+    val regularTasks = allTasks.filter { !it.isGolden }
+    val grouped = regularTasks.groupBy { it.group }
     val selected = mutableListOf<String>()
 
     fun pickFromGroup(items: List<TaskItem>): String? {
@@ -1136,7 +1409,6 @@ fun parseTasksFromLines(lines: List<String>): List<TaskItem> {
         )
     }
 }
-
 fun saveAllTasks(prefs: SharedPreferences, tasks: List<TaskItem>) {
     val array = JSONArray()
     tasks.forEach { task ->
@@ -1159,6 +1431,7 @@ fun saveAllTasks(prefs: SharedPreferences, tasks: List<TaskItem>) {
             put("timerEndAt", task.timerEndAt)
             put("isCompleted", task.isCompleted)
             put("lastCompletedAt", task.lastCompletedAt)
+            put("isGolden", task.isGolden)
         }
         array.put(obj)
     }
@@ -1194,7 +1467,8 @@ fun loadOrInitAllTasks(context: Context, prefs: SharedPreferences): List<TaskIte
                     chosenRewardRub = if (chRew > 0) chRew else null,
                     timerEndAt = obj.optLong("timerEndAt", 0L),
                     isCompleted = obj.optBoolean("isCompleted", false),
-                    lastCompletedAt = obj.optLong("lastCompletedAt", 0L)
+                    lastCompletedAt = obj.optLong("lastCompletedAt", 0L),
+                    isGolden = obj.optBoolean("isGolden", false)
                 )
             )
         }
