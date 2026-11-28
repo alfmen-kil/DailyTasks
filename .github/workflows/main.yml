@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout code
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
@@ -20,38 +20,20 @@ jobs:
           distribution: 'temurin'
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v3
+        uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.4'
-
-      - name: Write AndroidManifest
-        run: |
-          NS="http:""//schemas.android.com""/apk/res/android"
-          printf '<?xml version="1.0" encoding="utf-8"?>\n' > app/src/main/AndroidManifest.xml
-          printf '<manifest xmlns:android="%s">\n' "$NS" >> app/src/main/AndroidManifest.xml
-          printf '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n' >> app/src/main/AndroidManifest.xml
-          printf '    <uses-permission android:name="android.permission.VIBRATE" />\n' >> app/src/main/AndroidManifest.xml
-          printf '    <application android:allowBackup="true" android:label="Daily Tasks" android:supportsRtl="true" android:theme="@android:style/Theme.Material.Light.NoActionBar">\n' >> app/src/main/AndroidManifest.xml
-          printf '        <activity android:name=".MainActivity" android:exported="true">\n' >> app/src/main/AndroidManifest.xml
-          printf '            <intent-filter>\n' >> app/src/main/AndroidManifest.xml
-          printf '                <action android:name="android.intent.action.MAIN" />\n' >> app/src/main/AndroidManifest.xml
-          printf '                <category android:name="android.intent.category.LAUNCHER" />\n' >> app/src/main/AndroidManifest.xml
-          printf '            </intent-filter>\n' >> app/src/main/AndroidManifest.xml
-          printf '        </activity>\n' >> app/src/main/AndroidManifest.xml
-          printf '        <receiver android:name=".TimerReceiver" android:exported="false" />\n' >> app/src/main/AndroidManifest.xml
-          printf '        <receiver android:name=".DailyReportReceiver" android:exported="false" />\n' >> app/src/main/AndroidManifest.xml
-          printf '    </application>\n' >> app/src/main/AndroidManifest.xml
-          printf '</manifest>\n' >> app/src/main/AndroidManifest.xml
+          gradle-version: '8.7'
 
       - name: Build Debug APK
-        run: ./gradlew assembleDebug
+        run: gradle assembleDebug
 
       - name: Check merged manifest
-        run: cat app/build/intermediates/merged_manifests/debug/processDebugManifest/AndroidManifest.xml || find . -name "AndroidManifest.xml"
-
+        run: |
+          find . -name "AndroidManifest.xml"
+          cat app/build/intermediates/merged_manifests/debug/processDebugManifest/AndroidManifest.xml
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug
+          name: DailyTasks-APK
           path: app/build/outputs/apk/debug/app-debug.apk
