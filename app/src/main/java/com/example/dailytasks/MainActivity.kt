@@ -968,9 +968,11 @@ fun TelegramSettingsDialog(
     prefs: SharedPreferences,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     var token by remember { mutableStateOf(prefs.getString("tg_bot_token", "") ?: "") }
     var chatId by remember { mutableStateOf(prefs.getString("tg_chat_id", "") ?: "") }
     var cardDetails by remember { mutableStateOf(prefs.getString("tg_payout_details", "") ?: "") }
+    var testStatus by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -998,6 +1000,37 @@ fun TelegramSettingsDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                OutlinedButton(
+                    onClick = {
+                        testStatus = "Отправка..."
+                        MainScope().launch {
+                            val res = sendTelegramPayoutReport(
+                                botToken = token,
+                                chatId = chatId,
+                                payoutDetails = cardDetails,
+                                totalRub = 100,
+                                completedTitles = listOf("Тестовое задание (+100 ₽)")
+                            )
+                            testStatus = if (res.isSuccess) {
+                                "Успешно доставлено в Telegram!"
+                            } else {
+                                "Ошибка: ${res.exceptionOrNull()?.javaClass?.simpleName} — ${res.exceptionOrNull()?.message}"
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Проверить отправку")
+                }
+
+                if (testStatus != null) {
+                    Text(
+                        text = testStatus!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (testStatus!!.startsWith("Успешно")) Color(0xFF2E7D32) else MaterialTheme.colorScheme.error
+                    )
+                }
             }
         },
         confirmButton = {
