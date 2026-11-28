@@ -44,7 +44,11 @@ jobs:
           printf '</manifest>\n' >> app/src/main/AndroidManifest.xml
 
       - name: Build Debug APK
-        run: gradle assembleDebug
+        run: ./gradlew assembleDebug
+
+      - name: Check merged manifest
+        run: cat app/build/intermediates/merged_manifests/debug/processDebugManifest/AndroidManifest.xml || find . -name "AndroidManifest.xml"
+
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
