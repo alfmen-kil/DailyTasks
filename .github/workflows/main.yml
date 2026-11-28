@@ -27,11 +27,6 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug
 
-      - name: Check merged manifest
-        run: |
-          find . -name "AndroidManifest.xml"
-          cat app/build/intermediates/merged_manifests/debug/processDebugManifest/AndroidManifest.xml
-
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
