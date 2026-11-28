@@ -985,4 +985,155 @@ fun DailyReportSettingsDialog(
         }
     )
 }
+fun getOrGenerateTodayTaskIds(
+    prefs: SharedPreferences,
+    todayKey: String,
+    allTasks: List<TaskItem>,
+    forceRefresh: Boolean = false
+): Set<String> {
+    val savedDate = prefs.getString("today_tasks_date", "")
+    val savedIds = prefs.getStringSet("today_tasks_ids", null)
+    if (!forceRefresh && savedDate == todayKey && !savedIds.isNullOrEmpty()) {
+        return savedIds.toSet()
+    }
+
+    val grouped = allTasks.groupBy { it.group }
+    val selected = mutableListOf<String>()
+
+    val dailyGroupKey = grouped.keys.firstOrNull { it.equals(DAILY_GROUP_NAME, ignoreCase = true) }
+    if (dailyGroupKey != null) {
+        grouped[dailyGroupKey]?.randomOrNull()?.id?.let { selected.add(it) }
+    }
+
+    val otherGroupKeys = grouped.keys.filter { it != dailyGroupKey }.shuffled()
+    for (gKey in otherGroupKeys) {
+        if (selected.size >= MAX_DAILY_TASKS) break
+        grouped[gKey]?.randomOrNull()?.id?.let { selected.add(it) }
+    }
+
+    val selectedSet = selected.toSet()
+    prefs.edit()
+        .putString("today_tasks_date", todayKey)
+        .putStringSet("today_tasks_ids", selectedSet)
+        .apply()
+    return selectedSet
+}
+
+fun parseTimerOptions(rawFifthCol: String?, defaultReward: Int): List<TimerOption> {
+    val cleaned = rawFifthCol?.trim().orEmpty()
+    if (cleaned.isEmpty()) return emptyList()
+
+    // Поддержка формата пар "1-100,3-300" (минуты-рубли через запятую)
+    if (cleaned.contains("-")) {
+        return cleaned.split(",").mapNotNull { pairStr ->
+            val pairParts = pairStr.trim().split("-")
+            val mins = pairParts.getOrNull(0)?.trim()?.toIntOrNull()
+            val rub = pairParts.getOrNull(1)?.trim()?.toIntOrNull()
+            if (mins != null && mins > 0 && rub != null && rub > 0) {
+                TimerOption(minutes = mins, rewardRub = rub)
+            } else null
+        }
+    }
+
+    // Поддержка одиночного числа минут (например "10") с основной наградой из 4-й колонки
+    val singleMins = cleaned.toIntOrNull()
+    return if (singleMins != null && singleMins > 0) {
+        listOf(TimerOption(minutes = singleMins, rewardRub = defaultReward))
+    } else emptyList()
+}
+
+fun parseTasksFromLines(lines: List<String>): List<TaskItem> {
+    return lines.mapNotNull { rawLine ->
+        val line = rawLine.trim()
+        if (line.isEmpty() || line.startsWith("#")) return@mapNotNull null
+        val parts = line.split("|")
+        if (parts.size < 4) return@mapNotNull null
+        val reward = parts.getOrNull(3)?.trim()?.toIntOrNull() ?: 0
+        val options = parseTimerOptions(parts.getOrNull(4), reward)
+        if (reward <= 0 && options.isEmpty()) return@mapNotNull null
+
+        TaskItem(
+            id = UUID.randomUUID().toString(),
+            group = parts.getOrNull(0)?.trim().orEmpty(),
+            title = parts.getOrNull(1)?.trim().orEmpty(),
+            description = parts.getOrNull(2)?.trim().orEmpty(),
+            rewardRub = reward,
+            timerOptions = options
+        )
+    }
+}
+
+fun saveAllTasks(prefs: SharedPreferences, tasks: List<TaskItem>) {
+    val array = JSONArray()
+    tasks.forEach { task ->
+        val optsArray = JSONArray()
+        task.timerOptions.forEach { opt ->
+            optsArray.put(JSONObject().apply {
+                put("m", opt.minutes)
+                put("r", opt.rewardRub)
+            })
+        }
+        val obj = JSONObject().apply {
+            put("id", task.id)
+            put("group", task.group)
+            put("title", task.title)
+            put("description", task.description)
+            put("rewardRub", task.rewardRub)
+            put("timerOptions", optsArray)
+            put("activeTimerMinutes", task.activeTimerMinutes ?: -1)
+            put("chosenRewardRub", task.chosenRewardRub ?: -1)
+            put("timerEndAt", task.timerEndAt)
+            put("isCompleted", task.isCompleted)
+            put("lastCompletedAt", task.lastCompletedAt)
+        }
+        array.put(obj)
+    }
+    prefs.edit().putString("all_tasks_json", array.toString()).apply()
+}
+
+fun loadOrInitAllTasks(context: Context, prefs: SharedPreferences): List<TaskItem> {
+    val savedJson = prefs.getString("all_tasks_json", null)
+    if (savedJson != null) {
+        val list = mutableListOf<TaskItem>()
+        val array = JSONArray(savedJson)
+        for (i in 0 until array.length()) {
+            val obj = array.getJSONObject(i)
+            val optsList = mutableListOf<TimerOption>()
+            val optsArray = obj.optJSONArray("timerOptions")
+            if (optsArray != null) {
+                for (j in 0 until optsArray.length()) {
+                    val o = optsArray.getJSONObject(j)
+                    optsList.add(TimerOption(o.getInt("m"), o.getInt("r")))
+                }
+            }
+            val actMin = obj.optInt("activeTimerMinutes", -1)
+            val chRew = obj.optInt("chosenRewardRub", -1)
+            list.add(
+                TaskItem(
+                    id = obj.getString("id"),
+                    group = obj.getString("group"),
+                    title = obj.getString("title"),
+                    description = obj.optString("description", ""),
+                    rewardRub = obj.getInt("rewardRub"),
+                    timerOptions = optsList,
+                    activeTimerMinutes = if (actMin > 0) actMin else null,
+                    chosenRewardRub = if (chRew > 0) chRew else null,
+                    timerEndAt = obj.optLong("timerEndAt", 0L),
+                    isCompleted = obj.optBoolean("isCompleted", false),
+                    lastCompletedAt = obj.optLong("lastCompletedAt", 0L)
+                )
+            )
+        }
+        return list
+    }
+
+    val initialTasks = try {
+        val lines = context.assets.open("tasks.txt").bufferedReader(Charsets.UTF_8).readLines()
+        parseTasksFromLines(lines)
+    } catch (e: Exception) {
+        emptyList()
+    }
+    saveAllTasks(prefs, initialTasks)
+    return initialTasks
+}
 
