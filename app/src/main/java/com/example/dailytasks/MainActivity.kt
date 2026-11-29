@@ -846,7 +846,31 @@ fun TaskTrackerApp() {
                     }
 
                     if (hasNewIncomingChat || hasNewSponsorEvent) {
-                        playSoundSignal(context, AppSound.TIMER_START)
+                        playSoundSignal(context, AppSound.TIMER_FINISH)
+                        val pushTitle = if (hasNewIncomingChat) "Новое сообщение в чате" else "Новое задание от Клиента"
+                        val pushBody = newRecords.lastOrNull()?.title ?: "Откройте приложение для проверки"
+                        ensureTimerNotificationChannel(context)
+                        val openIntent = Intent(context, MainActivity::class.java).apply {
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        }
+                        val pendingOpen = PendingIntent.getActivity(
+                            context,
+                            System.currentTimeMillis().toInt(),
+                            openIntent,
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                        )
+                        val customUri = Uri.parse("android.resource://${context.packageName}/raw/${AppSound.TIMER_FINISH.rawResName}")
+                        val notification = NotificationCompat.Builder(context, TIMER_CHANNEL_ID)
+                            .setSmallIcon(android.R.drawable.ic_dialog_info)
+                            .setContentTitle(pushTitle)
+                            .setContentText(pushBody)
+                            .setPriority(NotificationCompat.PRIORITY_HIGH)
+                            .setAutoCancel(true)
+                            .setSound(customUri)
+                            .setContentIntent(pendingOpen)
+                            .build()
+                        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                        manager.notify(System.currentTimeMillis().toInt(), notification)
                     }
                 }
 
@@ -1623,7 +1647,9 @@ fun TaskTrackerApp() {
                                         payoutDetails = "",
                                         createdAt = System.currentTimeMillis()
                                     )
+                                    Toast.makeText(context, "Отправка через 10 сек. — успейте переключить роль и погасить экран!", Toast.LENGTH_LONG).show()
                                     MainScope().launch(Dispatchers.IO) {
+                                        delay(10000L)
                                         supabaseInsertRecord(sbUrl, sbKey, rec)
                                     }
                                 } else {
@@ -1648,7 +1674,9 @@ fun TaskTrackerApp() {
                                         payoutDetails = "",
                                         createdAt = System.currentTimeMillis()
                                     )
+                                    Toast.makeText(context, "Отправка через 10 сек. — успейте переключить роль и погасить экран!", Toast.LENGTH_LONG).show()
                                     MainScope().launch(Dispatchers.IO) {
+                                        delay(10000L)
                                         supabaseInsertRecord(sbUrl, sbKey, rec)
                                     }
                                 }
@@ -2492,7 +2520,9 @@ fun ChatScreen(
                     )
                     isSending = true
                     messageText = ""
+                    Toast.makeText(context, "Сообщение уйдёт через 10 сек. — можно погасить экран!", Toast.LENGTH_LONG).show()
                     MainScope().launch {
+                        delay(10000L)
                         val ok = withContext(Dispatchers.IO) { supabaseInsertRecord(sbUrl, sbKey, newMsg) }
                         isSending = false
                         if (ok) {
