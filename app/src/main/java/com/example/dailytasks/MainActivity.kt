@@ -1671,19 +1671,30 @@ fun sendTelegramMessageWithError(
     return try {
         val cleanToken = botToken.trim()
         val cleanChatId = chatId.trim()
-        val encodedChatId = java.net.URLEncoder.encode(cleanChatId, "UTF-8")
-        val encodedText = java.net.URLEncoder.encode(text, "UTF-8")
-        val replyMarkupPart = if (withMenuButton) {
-            val markupJson = """{"keyboard":[[{"text":"$BTN_CREATE_GOLDEN"}]],"resize_keyboard":true}"""
-            "&reply_markup=" + java.net.URLEncoder.encode(markupJson, "UTF-8")
-        } else {
-            ""
-        }
         val url = URL("https://telegram.org")
         val conn = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
+            requestMethod = "POST"
             connectTimeout = 10000
             readTimeout = 10000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setRequestProperty("User-Agent", "Mozilla/5.0")
+        }
+        val payload = JSONObject().apply {
+            put("chat_id", cleanChatId)
+            put("text", text)
+            if (withMenuButton) {
+                val buttonObj = JSONObject().put("text", BTN_CREATE_GOLDEN)
+                val rowArray = JSONArray().put(buttonObj)
+                val keyboardArray = JSONArray().put(rowArray)
+                val replyMarkup = JSONObject()
+                    .put("keyboard", keyboardArray)
+                    .put("resize_keyboard", true)
+                put("reply_markup", replyMarkup)
+            }
+        }
+        conn.outputStream.use { os ->
+            os.write(payload.toString().toByteArray(Charsets.UTF_8))
         }
         val code = conn.responseCode
         val body = if (code in 200..299) {
@@ -1692,6 +1703,9 @@ fun sendTelegramMessageWithError(
             conn.errorStream?.bufferedReader(Charsets.UTF_8)?.readText() ?: "HTTP $code"
         }
         conn.disconnect()
+        if (body.trimStart().startsWith("<")) {
+            return Result.failure(Exception("Сеть блокирует прямой доступ к api.telegram.org (попробуйте мобильный интернет или другую сеть Wi-Fi)"))
+        }
         val json = JSONObject(body)
         if (code in 200..299 && json.optBoolean("ok", false)) {
             Result.success(Unit)
@@ -1702,10 +1716,6 @@ fun sendTelegramMessageWithError(
     } catch (e: Exception) {
         Result.failure(Exception(e.localizedMessage ?: "Нет связи с сервером Telegram"))
     }
-}
-
-fun sendTelegramMessageSync(botToken: String, chatId: String, text: String, withMenuButton: Boolean = true): Boolean {
-    return sendTelegramMessageWithError(botToken, chatId, text, withMenuButton).isSuccess
 }
 
 
