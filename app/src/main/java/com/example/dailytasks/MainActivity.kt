@@ -240,11 +240,30 @@ fun getDeviceGpsCoordinates(context: Context): Pair<String, String>? {
 
 fun openMapUrl(context: Context, mapUrl: String) {
     val cleanUrl = mapUrl.trim()
+    val appSchemeUrl = if (cleanUrl.startsWith("https://yandex.ru")) {
+        cleanUrl.replaceFirst("https://yandex.ru", "yandexmaps://maps.yandex.ru/")
+    } else if (cleanUrl.startsWith("http://yandex.ru")) {
+        cleanUrl.replaceFirst("http://yandex.ru", "yandexmaps://maps.yandex.ru/")
+    } else {
+        null
+    }
+
+    if (appSchemeUrl != null) {
+        try {
+            val appIntent = Intent(Intent.ACTION_VIEW, Uri.parse(appSchemeUrl)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(appIntent)
+            return
+        } catch (_: Exception) {
+        }
+    }
+
     try {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(cleanUrl)).apply {
+        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(cleanUrl)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        val chooser = Intent.createChooser(intent, "Открыть координаты на карте").apply {
+        val chooser = Intent.createChooser(webIntent, "Открыть координаты на карте").apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(chooser)
