@@ -1226,7 +1226,11 @@ fun TaskTrackerApp() {
                             selected = selectedTab == 0,
                             onClick = { selectedTab = 0 },
                             text = {
-                                val activeCount = syncRecords.count { it.itemType == "remote_task" && it.status == "active" }
+                                val activeCount = syncRecords.count {
+                                it.itemType == "remote_task" &&
+                                    it.status == "active" &&
+                                    (it.timerEndAt <= 0L || nowMillis < it.timerEndAt)
+                                }
                                 val label = if (activeCount > 0) "Задания ($activeCount)" else "Задания"
                                 Text(label, fontWeight = FontWeight.SemiBold)
                             }
@@ -2024,20 +2028,21 @@ fun SponsorTasksScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             items(remoteTasks, key = { it.id }) { rec ->
-                val isActive = rec.status == "active"
+                val isTimeOver = rec.status == "active" && rec.timerEndAt > 0L && nowMillis >= rec.timerEndAt
+                val isActive = rec.status == "active" && !isTimeOver
                 val remMs = (rec.timerEndAt - nowMillis).coerceAtLeast(0L)
-                val statusLabel = when (rec.status) {
-                    "active" -> {
+                val statusLabel = when {
+                    rec.status == "expired" || isTimeOver -> "Просрочено (x2: +${rec.rewardRub * 2} ₽)"
+                    rec.status == "active" -> {
                         val sec = remMs / 1000L
                         val m = sec / 60L
                         val s = sec % 60L
                         String.format("Активно • %02d:%02d", m, s)
                     }
-                    "submitted" -> "На проверке у Клиента"
-                    "approved" -> "Одобрено (+${rec.rewardRub} ₽)"
-                    "rejected" -> "Отклонено (x2: +${rec.rewardRub} ₽)"
-                    "expired" -> "Просрочено (x2: +${rec.rewardRub} ₽)"
-                    "cancelled" -> "Отменено Клиентом"
+                    rec.status == "submitted" -> "На проверке у Клиента"
+                    rec.status == "approved" -> "Одобрено (+${rec.rewardRub} ₽)"
+                    rec.status == "rejected" -> "Отклонено (x2: +${rec.rewardRub} ₽)"
+                    rec.status == "cancelled" -> "Отменено Клиентом"
                     else -> rec.status
                 }
 
