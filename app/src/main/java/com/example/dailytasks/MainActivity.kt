@@ -1984,7 +1984,7 @@ suspend fun pollTelegramUpdates(
         TelegramIncomingUpdates(emptyList(), emptyList(), emptyList())
     }
 }
-@Composable
+
 @Composable
 fun TelegramSettingsDialog(
     prefs: SharedPreferences,
