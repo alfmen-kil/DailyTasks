@@ -1662,46 +1662,50 @@ fun TaskCard(
         }
     }
 }
-fun sendTelegramMessageSync(botToken: String, chatId: String, text: String, withMenuButton: Boolean = true): Boolean {
+fun sendTelegramMessageWithError(
+    botToken: String,
+    chatId: String,
+    text: String,
+    withMenuButton: Boolean = true
+): Result<Unit> {
     return try {
         val cleanToken = botToken.trim()
         val cleanChatId = chatId.trim()
+        val encodedChatId = java.net.URLEncoder.encode(cleanChatId, "UTF-8")
+        val encodedText = java.net.URLEncoder.encode(text, "UTF-8")
+        val replyMarkupPart = if (withMenuButton) {
+            val markupJson = """{"keyboard":[[{"text":"$BTN_CREATE_GOLDEN"}]],"resize_keyboard":true}"""
+            "&reply_markup=" + java.net.URLEncoder.encode(markupJson, "UTF-8")
+        } else {
+            ""
+        }
         val url = URL("https://telegram.org")
         val conn = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
+            requestMethod = "GET"
             connectTimeout = 10000
             readTimeout = 10000
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-        }
-        val payload = JSONObject().apply {
-            put("chat_id", cleanChatId)
-            put("text", text)
-            if (withMenuButton) {
-                val buttonObj = JSONObject().put("text", BTN_CREATE_GOLDEN)
-                val rowArray = JSONArray().put(buttonObj)
-                val keyboardArray = JSONArray().put(rowArray)
-                val replyMarkup = JSONObject()
-                    .put("keyboard", keyboardArray)
-                    .put("resize_keyboard", true)
-                put("reply_markup", replyMarkup)
-            }
-        }
-        conn.outputStream.use { os ->
-            os.write(payload.toString().toByteArray(Charsets.UTF_8))
         }
         val code = conn.responseCode
         val body = if (code in 200..299) {
             conn.inputStream.bufferedReader(Charsets.UTF_8).readText()
         } else {
-            conn.errorStream?.bufferedReader(Charsets.UTF_8)?.readText() ?: ""
+            conn.errorStream?.bufferedReader(Charsets.UTF_8)?.readText() ?: "HTTP $code"
         }
         conn.disconnect()
-        val ok = code in 200..299 && JSONObject(body).optBoolean("ok", false)
-        ok
-    } catch (_: Exception) {
-        false
+        val json = JSONObject(body)
+        if (code in 200..299 && json.optBoolean("ok", false)) {
+            Result.success(Unit)
+        } else {
+            val desc = json.optString("description", "Ошибка Telegram ($code)")
+            Result.failure(Exception(desc))
+        }
+    } catch (e: Exception) {
+        Result.failure(Exception(e.localizedMessage ?: "Нет связи с сервером Telegram"))
     }
+}
+
+fun sendTelegramMessageSync(botToken: String, chatId: String, text: String, withMenuButton: Boolean = true): Boolean {
+    return sendTelegramMessageWithError(botToken, chatId, text, withMenuButton).isSuccess
 }
 
 
@@ -1981,6 +1985,7 @@ suspend fun pollTelegramUpdates(
     }
 }
 @Composable
+@Composable
 fun TelegramSettingsDialog(
     prefs: SharedPreferences,
     onDismiss: () -> Unit
@@ -1990,6 +1995,8 @@ fun TelegramSettingsDialog(
     var chatId by remember { mutableStateOf(prefs.getString("tg_chat_id", "") ?: "") }
     var payoutDetails by remember { mutableStateOf(prefs.getString("tg_payout_details", "") ?: "") }
     var isTesting by remember { mutableStateOf(false) }
+    var testStatusText by remember { mutableStateOf<String?>(null) }
+    var isTestSuccess by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1998,14 +2005,14 @@ fun TelegramSettingsDialog(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = botToken,
-                    onValueChange = { botToken = it },
+                    onValueChange = { botToken = it; testStatusText = null },
                     label = { Text("Bot Token (от @BotFather)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = chatId,
-                    onValueChange = { chatId = it },
+                    onValueChange = { chatId = it; testStatusText = null },
                     label = { Text("Chat ID (от @userinfobot)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -2019,20 +2026,27 @@ fun TelegramSettingsDialog(
                 OutlinedButton(
                     onClick = {
                         if (botToken.isBlank() || chatId.isBlank()) {
-                            Toast.makeText(context, "Введите Bot Token и Chat ID", Toast.LENGTH_SHORT).show()
+                            testStatusText = "Введите Bot Token и Chat ID"
+                            isTestSuccess = false
                         } else {
                             isTesting = true
+                            testStatusText = null
                             MainScope().launch {
-                                val ok = withContext(Dispatchers.IO) {
-                                    sendTelegramMessageSync(
+                                val res = withContext(Dispatchers.IO) {
+                                    sendTelegramMessageWithError(
                                         botToken,
                                         chatId,
                                         "✅ Связь с приложением настроена! Кнопка «$BTN_CREATE_GOLDEN» добавлена в меню."
                                     )
                                 }
                                 isTesting = false
-                                val msg = if (ok) "Тестовое сообщение отправлено!" else "Ошибка связи (проверьте токен, Chat ID или VPN)"
-                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                if (res.isSuccess) {
+                                    isTestSuccess = true
+                                    testStatusText = "✅ Тестовое сообщение успешно доставлено!"
+                                } else {
+                                    isTestSuccess = false
+                                    testStatusText = "❌ ${res.exceptionOrNull()?.message ?: "Ошибка отправки"}"
+                                }
                             }
                         }
                     },
@@ -2042,6 +2056,15 @@ fun TelegramSettingsDialog(
                     Icon(Icons.Default.Settings, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(if (isTesting) "Проверка..." else "Проверить связь")
+                }
+
+                testStatusText?.let { status ->
+                    Text(
+                        text = status,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isTestSuccess) Color(0xFF2E7D32) else MaterialTheme.colorScheme.error
+                    )
                 }
             }
         },
@@ -2067,6 +2090,7 @@ fun TelegramSettingsDialog(
         }
     )
 }
+
 
 fun getOrGenerateTodayTaskIds(
     prefs: SharedPreferences,
