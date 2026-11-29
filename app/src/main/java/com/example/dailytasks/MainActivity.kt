@@ -1717,7 +1717,9 @@ fun sendTelegramMessageWithError(
         Result.failure(Exception(e.localizedMessage ?: "Нет связи с сервером Telegram"))
     }
 }
-
+fun sendTelegramMessageSync(botToken: String, chatId: String, text: String, withMenuButton: Boolean = true): Boolean {
+    return sendTelegramMessageWithError(botToken, chatId, text, withMenuButton).isSuccess
+}
 
 suspend fun sendTelegramPayoutReport(
     botToken: String,
