@@ -1024,7 +1024,6 @@ fun TaskTrackerApp() {
                             }
                         }
                     }
-                }
 
                 if (allCompleted) {
                     item(key = "claim_money_button") {
