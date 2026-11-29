@@ -242,30 +242,27 @@ fun getDeviceGpsCoordinates(context: Context): Pair<String, String>? {
 
 fun openMapUrl(context: Context, mapUrl: String) {
     val cleanUrl = mapUrl.trim()
-    val ptMatch = Regex("""pt=(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)""").find(cleanUrl)
+    val ptMatch = Regex("""(?:pt=|point%5D=|point\]=)(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)""").find(cleanUrl)
     val lon = ptMatch?.groupValues?.getOrElse(1) { "" }
     val lat = ptMatch?.groupValues?.getOrElse(2) { "" }
 
-    val yandexAppUri = if (!lon.isNullOrEmpty() && !lat.isNullOrEmpty()) {
-        "yandexmaps://maps.yandex.ru/?whatshere[point]=$lon,$lat&whatshere[zoom]=16"
-    } else if (cleanUrl.startsWith("https://yandex.ru")) {
-        cleanUrl.replaceFirst("https://yandex.ru", "yandexmaps://maps.yandex.ru/")
-    } else {
-        null
-    }
-
-    if (yandexAppUri != null) {
-        try {
-            val appIntent = Intent(Intent.ACTION_VIEW, Uri.parse(yandexAppUri)).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(appIntent)
-            return
-        } catch (_: Exception) {
-        }
-    }
-
     if (!lon.isNullOrEmpty() && !lat.isNullOrEmpty()) {
+        val yandexPinLinks = listOf(
+            "yandexmaps://maps.yandex.ru/?whatshere%5Bpoint%5D=$lon,$lat&whatshere%5Bzoom%5D=16&z=16",
+            "yandexmaps://maps.yandex.ru/?pt=$lon,$lat&z=16&l=map"
+        )
+        for (link in yandexPinLinks) {
+            try {
+                val appIntent = Intent(Intent.ACTION_VIEW, Uri.parse(link)).apply {
+                    setPackage("ru.yandex.yandexmaps")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(appIntent)
+                return
+            } catch (_: Exception) {
+            }
+        }
+
         try {
             val geoIntent = Intent(Intent.ACTION_VIEW, Uri.parse("geo:$lat,$lon?q=$lat,$lon")).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -278,7 +275,7 @@ fun openMapUrl(context: Context, mapUrl: String) {
 
     try {
         val webFallback = if (!lon.isNullOrEmpty() && !lat.isNullOrEmpty()) {
-            "https://yandex.ru?whatshere[point]=$lon,$lat&whatshere[zoom]=16"
+            "https://yandex.ru"
         } else {
             cleanUrl
         }
@@ -296,6 +293,7 @@ fun openMapUrl(context: Context, mapUrl: String) {
         }
     }
 }
+
 
 private var activeMediaPlayer: MediaPlayer? = null
 
@@ -2067,6 +2065,46 @@ fun SponsorTasksScreen(
         }
     }
 
+    val galleryPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        val taskId = activeUploadTaskId
+        if (uri != null && taskId != null) {
+            val sbUrl = prefs.getString("sb_url", "") ?: ""
+            val sbKey = prefs.getString("sb_key", "") ?: ""
+            if (sbUrl.isNotBlank() && sbKey.isNotBlank()) {
+                isUploading = true
+                MainScope().launch {
+                    val uploadedUrl = withContext(Dispatchers.IO) {
+                        supabaseUploadPhoto(context, sbUrl, sbKey, uri)
+                    }
+                    if (uploadedUrl != null) {
+                        val ok = withContext(Dispatchers.IO) {
+                            supabasePatchRecord(
+                                sbUrl, sbKey, taskId,
+                                JSONObject().put("status", "submitted").put("photo_url", uploadedUrl)
+                            )
+                        }
+                        if (ok) {
+                            records.find { it.id == taskId }?.let {
+                                onRecordUpdated(it.copy(status = "submitted", photoUrl = uploadedUrl))
+                            }
+                            Toast.makeText(context, "Файл из галереи отправлен Клиенту!", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, "Ошибка обновления статуса в Supabase", Toast.LENGTH_SHORT).show()
+                        }
+                    } else {
+                        Toast.makeText(context, "Ошибка загрузки файла в облако", Toast.LENGTH_SHORT).show()
+                    }
+                    isUploading = false
+                    activeUploadTaskId = null
+                }
+            }
+        } else {
+            activeUploadTaskId = null
+        }
+    }
+
     val remoteTasks = records.filter { it.itemType == "remote_task" }.reversed()
 
     if (remoteTasks.isEmpty()) {
@@ -2149,16 +2187,25 @@ fun SponsorTasksScreen(
                         )
 
                         if (isActive) {
-                            if (rec.expectsLocation) {
+                            val isWithinScheduledWindow = if (rec.isScheduled && rec.scheduledTargetAt > 0L) {
+                                kotlin.math.abs(nowMillis - rec.scheduledTargetAt) <= TOLERANCE_MS
+                            } else {
+                                true
+                            }
+
+                            if (rec.isScheduled && !isWithinScheduledWindow) {
+                                val openAtFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+                                    .format(Date(rec.scheduledTargetAt - TOLERANCE_MS))
+                                Text(
+                                    text = "Кнопки отправки станут активными с $openAtFmt (за 5 мин. до срока)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            if (rec.expectsLocation && !rec.isScheduled) {
                                 Button(
                                     onClick = {
-                                        if (rec.isScheduled && rec.scheduledTargetAt > 0L) {
-                                            val diff = kotlin.math.abs(System.currentTimeMillis() - rec.scheduledTargetAt)
-                                            if (diff > TOLERANCE_MS) {
-                                                Toast.makeText(context, "Отправка доступна только в окно ±5 мин. от назначенного времени!", Toast.LENGTH_LONG).show()
-                                                return@Button
-                                            }
-                                        }
                                         val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
                                         val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
                                         if (!hasFine && !hasCoarse) {
@@ -2197,17 +2244,42 @@ fun SponsorTasksScreen(
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text("Отправить мою геопозицию", fontWeight = FontWeight.Bold)
                                 }
+                            } else if (rec.isScheduled) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = {
+                                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                                                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                                return@Button
+                                            }
+                                            val photoFile = File(context.cacheDir, "proof_${System.currentTimeMillis()}.jpg")
+                                            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photoFile)
+                                            cameraImageUri = uri
+                                            activeUploadTaskId = rec.id
+                                            cameraLauncher.launch(uri)
+                                        },
+                                        enabled = isWithinScheduledWindow && !isUploading,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Icon(Icons.Default.Send, contentDescription = null)
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(if (isUploading && activeUploadTaskId == rec.id) "Загрузка..." else "Фото с камеры")
+                                    }
+
+                                    OutlinedButton(
+                                        onClick = {
+                                            activeUploadTaskId = rec.id
+                                            galleryPickerLauncher.launch("image/*")
+                                        },
+                                        enabled = isWithinScheduledWindow && !isUploading,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Файл из галереи")
+                                    }
+                                }
                             } else {
                                 Button(
                                     onClick = {
-                                        if (rec.isScheduled && rec.scheduledTargetAt > 0L) {
-                                            val diff = kotlin.math.abs(System.currentTimeMillis() - rec.scheduledTargetAt)
-                                            if (diff > TOLERANCE_MS) {
-                                                Toast.makeText(context, "Отправка доступна только в окно ±5 мин. от назначенного времени!", Toast.LENGTH_LONG).show()
-                                                return@Button
-                                            }
-                                        }
-                                        activeUploadTaskId = rec.id
                                         if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
                                             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                                             return@Button
@@ -2223,7 +2295,7 @@ fun SponsorTasksScreen(
                                 ) {
                                     Icon(Icons.Default.Send, contentDescription = null)
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text(if (isUploading && activeUploadTaskId == rec.id) "Загрузка..." else "Сделать Фотоотчёт")
+                                    Text(if (isUploading && activeUploadTaskId == rec.id) "Загрузка..." else "Сделать фотоотчёт")
                                 }
                             }
                         }
