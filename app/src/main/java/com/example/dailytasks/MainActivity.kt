@@ -247,29 +247,19 @@ fun openMapUrl(context: Context, mapUrl: String) {
     val lat = ptMatch?.groupValues?.getOrElse(2) { "" }
 
     if (!lon.isNullOrEmpty() && !lat.isNullOrEmpty()) {
-        val yandexPinLinks = listOf(
-            "yandexmaps://maps.yandex.ru/?whatshere%5Bpoint%5D=$lon,$lat&whatshere%5Bzoom%5D=16&z=16",
-            "yandexmaps://maps.yandex.ru/?pt=$lon,$lat&z=16&l=map"
+        val yandexAppLinks = listOf(
+            "yandexmaps://maps.yandex.ru/?ll=$lon,$lat&pt=$lon,$lat&z=16&l=map",
+            "yandexmaps://?whatshere[point]=$lon,$lat&whatshere[zoom]=16"
         )
-        for (link in yandexPinLinks) {
+        for (link in yandexAppLinks) {
             try {
                 val appIntent = Intent(Intent.ACTION_VIEW, Uri.parse(link)).apply {
-                    setPackage("ru.yandex.yandexmaps")
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 context.startActivity(appIntent)
                 return
             } catch (_: Exception) {
             }
-        }
-
-        try {
-            val geoIntent = Intent(Intent.ACTION_VIEW, Uri.parse("geo:$lat,$lon?q=$lat,$lon")).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(geoIntent)
-            return
-        } catch (_: Exception) {
         }
     }
 
@@ -293,6 +283,7 @@ fun openMapUrl(context: Context, mapUrl: String) {
         }
     }
 }
+
 
 
 private var activeMediaPlayer: MediaPlayer? = null
@@ -635,6 +626,40 @@ fun supabaseFetchAllRecords(rawUrl: String, rawKey: String): List<SyncRecord> {
     }
 }
 
+fun supabaseSyncBalance(rawUrl: String, rawKey: String, balanceRub: Int, dayKey: String) {
+    if (rawUrl.isBlank() || rawKey.isBlank()) return
+    val updates = JSONObject()
+        .put("reward_rub", balanceRub)
+        .put("title", dayKey)
+        .put("created_at", System.currentTimeMillis())
+    val patched = supabasePatchRecord(rawUrl, rawKey, "day_balance_state", updates)
+    if (!patched) {
+        supabaseInsertRecord(
+            rawUrl,
+            rawKey,
+            SyncRecord(
+                id = "day_balance_state",
+                itemType = "balance",
+                title = dayKey,
+                description = "Баланс дня",
+                rewardRub = balanceRub,
+                timerOptions = "",
+                expectsLocation = false,
+                isScheduled = false,
+                scheduledTargetAt = 0L,
+                timerEndAt = 0L,
+                status = "active",
+                photoUrl = "",
+                locationUrl = "",
+                coordinatesText = "",
+                payoutDetails = "",
+                createdAt = System.currentTimeMillis()
+            )
+        )
+    }
+}
+
+
 fun supabaseUploadPhoto(context: Context, rawUrl: String, rawKey: String, imageUri: Uri): String? {
     return try {
         val bytes = context.contentResolver.openInputStream(imageUri)?.use { it.readBytes() } ?: return null
@@ -738,11 +763,20 @@ fun TaskTrackerApp() {
 
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    fun saveAll(newBalance: Int, updatedAllTasks: List<TaskItem>) {
+    fun saveAll(newBalance: Int, updatedAllTasks: List<TaskItem>, pushBalanceToServer: Boolean = true) {
         totalBalanceRub = newBalance
         allTasks = updatedAllTasks
         prefs.edit().putInt("total_balance_rub", newBalance).apply()
         saveAllTasks(prefs, updatedAllTasks)
+        if (pushBalanceToServer) {
+            val sbUrl = prefs.getString("sb_url", "") ?: ""
+            val sbKey = prefs.getString("sb_key", "") ?: ""
+            if (sbUrl.isNotBlank() && sbKey.isNotBlank()) {
+                MainScope().launch(Dispatchers.IO) {
+                    supabaseSyncBalance(sbUrl, sbKey, newBalance, currentDayKey)
+                }
+            }
+        }
     }
 
     fun performDailyReset(newDateKey: String) {
@@ -826,6 +860,19 @@ fun TaskTrackerApp() {
                 val records = withContext(Dispatchers.IO) { supabaseFetchAllRecords(sbUrl, sbKey) }
                 if (records.isNotEmpty() || syncRecords.isNotEmpty()) {
                     syncRecords = records
+                }
+
+                val serverBalanceRec = records.firstOrNull { it.id == "day_balance_state" }
+                if (serverBalanceRec != null) {
+                    val serverBal = if (serverBalanceRec.title == currentDayKey) serverBalanceRec.rewardRub else 0
+                    if (serverBal != totalBalanceRub) {
+                        totalBalanceRub = serverBal
+                        prefs.edit().putInt("total_balance_rub", serverBal).apply()
+                    }
+                } else if (!isSponsorRole && totalBalanceRub > 0) {
+                    withContext(Dispatchers.IO) {
+                        supabaseSyncBalance(sbUrl, sbKey, totalBalanceRub, currentDayKey)
+                    }
                 }
 
                 val currentIds = records.map { it.id }.toSet()
