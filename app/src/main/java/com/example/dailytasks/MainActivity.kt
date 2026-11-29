@@ -1445,64 +1445,153 @@ fun TaskTrackerApp() {
                         }
                     }
 
-                    if (totalBalanceRub > 0) {
-                        Button(
-                            onClick = {
-                                playSoundSignal(context, AppSound.GET_MONEY)
-                                val amountToSend = totalBalanceRub
-                                val completedTodayTitles = allTasks
-                                    .filter { (it.id in todayTaskIds || it.id in todayRemoteTaskIds || it.isGolden) && (it.isCompleted || it.lastCompletedAt > 0L) }
-                                    .map { "${it.title} (+${it.effectiveReward} ₽)" }
+                    val allActiveTasksForDay = allTasks.filter {
+                        (it.id in todayTaskIds || it.id in todayRemoteTaskIds || it.isGolden || it.isPinnedScheduledActive()) &&
+                            it.id !in skippedTodayIds
+                    }
+                    val allTasksDoneForPayout = allActiveTasksForDay.isNotEmpty() && allActiveTasksForDay.all { t ->
+                        val isDailyPersonal = !t.isRemote && t.group.equals(DAILY_GROUP_NAME, ignoreCase = true)
+                        if (isDailyPersonal) t.lastCompletedAt > 0L else t.isCompleted
+                    }
 
-                                val sbUrl = prefs.getString("sb_url", "") ?: ""
-                                val sbKey = prefs.getString("sb_key", "") ?: ""
-                                val details = prefs.getString("sb_payout_details", "") ?: ""
-
-                                if (sbUrl.isNotBlank() && sbKey.isNotBlank()) {
-                                    val tasksDesc = if (completedTodayTitles.isNotEmpty()) {
-                                        completedTodayTitles.joinToString("\n") { "• $it" }
-                                    } else {
-                                        "• Задания дня выполнены"
-                                    }
-                                    val payoutRec = SyncRecord(
-                                        id = "pay_${UUID.randomUUID()}",
-                                        itemType = "payout",
-                                        title = "Запрос на выплату: $amountToSend ₽",
-                                        description = tasksDesc,
-                                        rewardRub = amountToSend,
-                                        timerOptions = "",
-                                        expectsLocation = false,
-                                        isScheduled = false,
-                                        scheduledTargetAt = 0L,
-                                        timerEndAt = 0L,
-                                        status = "pending",
-                                        photoUrl = "",
-                                        locationUrl = "",
-                                        coordinatesText = "",
-                                        payoutDetails = details,
-                                        createdAt = System.currentTimeMillis()
-                                    )
-                                    MainScope().launch(Dispatchers.IO) {
-                                        supabaseInsertRecord(sbUrl, sbKey, payoutRec)
-                                    }
-                                }
-                                saveAll(0, allTasks)
-                                showRewardCelebration = true
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFFE91E63),
-                                contentColor = Color.White
-                            ),
+                    if (totalBalanceRub > 0 && allTasksDoneForPayout) {
+                        Card(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 12.dp)
-                                .height(56.dp)
+                                .clickable(enabled = !payoutCardExpanded) {
+                                    playSoundSignal(context, AppSound.GET_MONEY)
+                                    val amountToSend = totalBalanceRub
+                                    val completedTodayTitles = allActiveTasksForDay
+                                        .map { "${it.title} (+${it.effectiveReward} ₽)" }
+
+                                    val sbUrl = prefs.getString("sb_url", "") ?: ""
+                                    val sbKey = prefs.getString("sb_key", "") ?: ""
+                                    val details = prefs.getString("sb_payout_details", "") ?: ""
+                                    val newPayId = "pay_${UUID.randomUUID()}"
+
+                                    if (sbUrl.isNotBlank() && sbKey.isNotBlank()) {
+                                        val tasksDesc = if (completedTodayTitles.isNotEmpty()) {
+                                            completedTodayTitles.joinToString("\n") { "• $it" }
+                                        } else {
+                                            "• Все задания дня выполнены"
+                                        }
+                                        val payoutRec = SyncRecord(
+                                            id = newPayId,
+                                            itemType = "payout",
+                                            title = "Запрос на выплату: $amountToSend ₽",
+                                            description = tasksDesc,
+                                            rewardRub = amountToSend,
+                                            timerOptions = "",
+                                            expectsLocation = false,
+                                            isScheduled = false,
+                                            scheduledTargetAt = 0L,
+                                            timerEndAt = 0L,
+                                            status = "pending",
+                                            photoUrl = "",
+                                            locationUrl = "",
+                                            coordinatesText = "",
+                                            payoutDetails = details,
+                                            createdAt = System.currentTimeMillis()
+                                        )
+                                        MainScope().launch(Dispatchers.IO) {
+                                            supabaseInsertRecord(sbUrl, sbKey, payoutRec)
+                                        }
+                                    }
+                                    payoutCardExpanded = true
+                                    activePayoutSyncId = newPayId
+                                    prefs.edit()
+                                        .putBoolean("payout_card_expanded", true)
+                                        .putString("active_payout_sync_id", newPayId)
+                                        .apply()
+                                    Toast.makeText(context, "Запрос на выплату отправлен Спонсору!", Toast.LENGTH_SHORT).show()
+                                },
+                            colors = CardDefaults.cardColors(
+                                containerColor = Color(0xFFD32F2F),
+                                contentColor = Color.White
+                            ),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
                         ) {
-                            Text(
-                                text = "Забрать Деньги ($totalBalanceRub ₽)",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = if (payoutCardExpanded) {
+                                        "Запрос отправлен • $totalBalanceRub ₽"
+                                    } else {
+                                        "Забрать Деньги ($totalBalanceRub ₽)"
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center
+                                )
+
+                                if (payoutCardExpanded) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Button(
+                                            onClick = {
+                                                val sbUrl = prefs.getString("sb_url", "") ?: ""
+                                                val sbKey = prefs.getString("sb_key", "") ?: ""
+                                                if (activePayoutSyncId.isNotBlank() && sbUrl.isNotBlank() && sbKey.isNotBlank()) {
+                                                    val payId = activePayoutSyncId
+                                                    MainScope().launch(Dispatchers.IO) {
+                                                        supabasePatchRecord(sbUrl, sbKey, payId, JSONObject().put("status", "received"))
+                                                    }
+                                                }
+                                                payoutCardExpanded = false
+                                                activePayoutSyncId = ""
+                                                prefs.edit()
+                                                    .putBoolean("payout_card_expanded", false)
+                                                    .putString("active_payout_sync_id", "")
+                                                    .apply()
+                                                saveAll(0, allTasks)
+                                                showRewardCelebration = true
+                                            },
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = Color(0xFF2E7D32),
+                                                contentColor = Color.White
+                                            ),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text("Получила", fontWeight = FontWeight.Bold)
+                                        }
+
+                                        OutlinedButton(
+                                            onClick = {
+                                                val sbUrl = prefs.getString("sb_url", "") ?: ""
+                                                val sbKey = prefs.getString("sb_key", "") ?: ""
+                                                if (activePayoutSyncId.isNotBlank() && sbUrl.isNotBlank() && sbKey.isNotBlank()) {
+                                                    val payId = activePayoutSyncId
+                                                    MainScope().launch(Dispatchers.IO) {
+                                                        supabasePatchRecord(sbUrl, sbKey, payId, JSONObject().put("status", "forgiven"))
+                                                    }
+                                                }
+                                                payoutCardExpanded = false
+                                                activePayoutSyncId = ""
+                                                prefs.edit()
+                                                    .putBoolean("payout_card_expanded", false)
+                                                    .putString("active_payout_sync_id", "")
+                                                    .apply()
+                                                saveAll(0, allTasks)
+                                                Toast.makeText(context, "Вы простили Спонсору эту сумму", Toast.LENGTH_SHORT).show()
+                                            },
+                                            colors = ButtonDefaults.outlinedButtonColors(
+                                                contentColor = Color.White
+                                            ),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text("Прощаю", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -2485,11 +2574,16 @@ fun SponsorGoldenAndPayoutsScreen(
                 )
             }
             items(payouts, key = { it.id }) { pay ->
-                val isPaid = pay.status == "paid"
+                val isPaid = pay.status == "paid" || pay.status == "received"
+                val isForgiven = pay.status == "forgiven"
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(
-                        containerColor = if (isPaid) Color(0xFFE8F5E9) else Color(0xFFFCE4EC)
+                        containerColor = when {
+                            isPaid -> Color(0xFFE8F5E9)
+                            isForgiven -> Color(0xFFFFF8E1)
+                            else -> Color(0xFFFCE4EC)
+                        }
                     )
                 ) {
                     Column(
@@ -2508,24 +2602,30 @@ fun SponsorGoldenAndPayoutsScreen(
                                 color = MaterialTheme.colorScheme.primary
                             )
                         }
-                        if (!isPaid) {
-                            Button(
-                                onClick = {
-                                    val sbUrl = prefs.getString("sb_url", "") ?: ""
-                                    val sbKey = prefs.getString("sb_key", "") ?: ""
-                                    MainScope().launch {
-                                        val ok = withContext(Dispatchers.IO) {
-                                            supabasePatchRecord(sbUrl, sbKey, pay.id, JSONObject().put("status", "paid"))
-                                        }
-                                        if (ok) onPayoutMarkedPaid(pay.id)
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Отметить как оплачено")
+                        when {
+                            isForgiven -> {
+                                Text(text = "💛 Клиент простил эту выплату", color = Color(0xFFF57F17), fontWeight = FontWeight.Bold)
                             }
-                        } else {
-                            Text(text = "✅ Выплачено", color = Color(0xFF2E7D32), fontWeight = FontWeight.Bold)
+                            isPaid -> {
+                                Text(text = "✅ Выплачено", color = Color(0xFF2E7D32), fontWeight = FontWeight.Bold)
+                            }
+                            else -> {
+                                Button(
+                                    onClick = {
+                                        val sbUrl = prefs.getString("sb_url", "") ?: ""
+                                        val sbKey = prefs.getString("sb_key", "") ?: ""
+                                        MainScope().launch {
+                                            val ok = withContext(Dispatchers.IO) {
+                                                supabasePatchRecord(sbUrl, sbKey, pay.id, JSONObject().put("status", "paid"))
+                                            }
+                                            if (ok) onPayoutMarkedPaid(pay.id)
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Отметить как оплачено")
+                                }
+                            }
                         }
                     }
                 }
