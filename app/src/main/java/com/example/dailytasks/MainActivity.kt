@@ -130,13 +130,23 @@ fun buildYandexMapsUrl(lat: Double, lon: Double): String {
 }
 
 fun openMapUrl(context: Context, mapUrl: String) {
+    val cleanUrl = mapUrl.trim()
     try {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(mapUrl)).apply {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(cleanUrl)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
+        val chooser = Intent.createChooser(intent, "Открыть координаты на карте").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
     } catch (_: Exception) {
-        android.widget.Toast.makeText(context, "Не удалось открыть карту", android.widget.Toast.LENGTH_SHORT).show()
+        try {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Координаты", cleanUrl))
+            android.widget.Toast.makeText(context, "Ссылка скопирована в буфер обмена", android.widget.Toast.LENGTH_LONG).show()
+        } catch (_: Exception) {
+            android.widget.Toast.makeText(context, "Не удалось открыть карту", android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
 }
 
@@ -992,26 +1002,28 @@ fun TaskTrackerApp() {
                         title = task.title,
                         priceLabel = priceLabel,
                         isDone = isDone,
-                        isSkipped = isSkipped || isBlockedByOtherDaily,
-                        isGolden = task.isGolden,
-                        hasReportForReview = task.hasReportForReview,
-                        isTimerRunning = isTimerRunning || task.isPinnedScheduledActive(),
-                        onCooldown = onCooldown,
-                        timerText = activeTimerText,
-                        onClick = {
-                            if (isBlockedByOtherDaily) {
+                    isSkipped = isSkipped || (isBlockedByOtherDaily && !task.hasReportForReview),
+                    isGolden = task.isGolden,
+                    hasReportForReview = task.hasReportForReview,
+                    isTimerRunning = isTimerRunning || task.isPinnedScheduledActive(),
+                    onCooldown = onCooldown,
+                    timerText = activeTimerText,
+                    onClick = {
+                        when {
+                            task.hasReportForReview -> taskForReportReview = task
+                            isBlockedByOtherDaily -> {
                                 android.widget.Toast.makeText(
                                     context, "Сначала завершите текущее повседневное задание", android.widget.Toast.LENGTH_SHORT
                                 ).show()
-                            } else if (!isSkipped) {
+                            }
+                            !isSkipped -> {
                                 when {
-                                    task.hasReportForReview -> taskForReportReview = task
                                     isDone || isTimerRunning || task.isPinnedScheduledActive() -> taskForUndo = task
                                     else -> taskForAction = task
                                 }
                             }
                         }
-                    )
+                    }
                 }
 
                 if (allCompleted) {
