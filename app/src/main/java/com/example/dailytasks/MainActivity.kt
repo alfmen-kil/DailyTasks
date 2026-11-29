@@ -496,7 +496,7 @@ fun supabaseInsertRecord(rawUrl: String, rawKey: String, record: SyncRecord): Bo
     }
 }
 
-ffun supabasePatchRecord(rawUrl: String, rawKey: String, recordId: String, updates: JSONObject): Boolean {
+fun supabasePatchRecord(rawUrl: String, rawKey: String, recordId: String, updates: JSONObject): Boolean {
     return try {
         val baseUrl = supabaseCleanUrl(rawUrl)
         val key = rawKey.trim()
