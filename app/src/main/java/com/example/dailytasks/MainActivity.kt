@@ -501,9 +501,34 @@ fun supabasePatchRecord(rawUrl: String, rawKey: String, recordId: String, update
         val baseUrl = supabaseCleanUrl(rawUrl)
         val key = rawKey.trim()
         val encodedId = java.net.URLEncoder.encode(recordId, "UTF-8")
-        val url = URL("$baseUrl/rest/v1/sync_items?id=eq.$encodedId")
-        val conn = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "PATCH"
+        val itemUrl = URL("$baseUrl/rest/v1/sync_items?id=eq.$encodedId")
+
+        val getConn = (itemUrl.openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 10000
+            readTimeout = 10000
+            setRequestProperty("apikey", key)
+            setRequestProperty("Authorization", "Bearer $key")
+        }
+        val getCode = getConn.responseCode
+        if (getCode !in 200..299) {
+            getConn.disconnect()
+            return false
+        }
+        val currentBody = getConn.inputStream.bufferedReader(Charsets.UTF_8).readText()
+        getConn.disconnect()
+
+        val arr = JSONArray(currentBody)
+        if (arr.length() == 0) return false
+        val mergedObj = arr.getJSONObject(0)
+        val keys = updates.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            mergedObj.put(k, updates.get(k))
+        }
+
+        val putConn = (itemUrl.openConnection() as HttpURLConnection).apply {
+            requestMethod = "PUT"
             connectTimeout = 10000
             readTimeout = 10000
             doOutput = true
@@ -512,12 +537,12 @@ fun supabasePatchRecord(rawUrl: String, rawKey: String, recordId: String, update
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             setRequestProperty("Prefer", "return=minimal")
         }
-        conn.outputStream.use { os ->
-            os.write(updates.toString().toByteArray(Charsets.UTF_8))
+        putConn.outputStream.use { os ->
+            os.write(mergedObj.toString().toByteArray(Charsets.UTF_8))
         }
-        val code = conn.responseCode
-        conn.disconnect()
-        code in 200..299
+        val putCode = putConn.responseCode
+        putConn.disconnect()
+        putCode in 200..299
     } catch (_: Exception) {
         false
     }
@@ -671,6 +696,10 @@ fun TaskTrackerApp() {
     var showRewardCelebration by remember { mutableStateOf(false) }
     var showSupabaseSettings by remember { mutableStateOf(false) }
     var showServiceMenu by remember { mutableStateOf(false) }
+        var lastReadChatTime by remember {
+        mutableLongStateOf(prefs.getLong(if (isSponsorRole) "last_read_chat_sponsor" else "last_read_chat_client", 0L))
+    }
+
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     fun saveAll(newBalance: Int, updatedAllTasks: List<TaskItem>) {
@@ -1094,6 +1123,29 @@ fun TaskTrackerApp() {
                         }
                     }
                 )
+                                val myRoleName = if (isSponsorRole) "Спонсор" else "Клиент"
+                val latestIncomingChatTime = syncRecords
+                    .filter { it.itemType == "chat" && it.title != myRoleName }
+                    .maxOfOrNull { it.createdAt } ?: 0L
+
+                LaunchedEffect(selectedTab, isSponsorRole, latestIncomingChatTime) {
+                    val prefKey = if (isSponsorRole) "last_read_chat_sponsor" else "last_read_chat_client"
+                    val savedRead = prefs.getLong(prefKey, 0L)
+                    if (selectedTab == 2 && latestIncomingChatTime > savedRead) {
+                        lastReadChatTime = latestIncomingChatTime
+                        prefs.edit().putLong(prefKey, latestIncomingChatTime).apply()
+                    } else if (savedRead != lastReadChatTime) {
+                        lastReadChatTime = savedRead
+                    }
+                }
+
+                val unreadChatCount = if (selectedTab == 2) {
+                    0
+                } else {
+                    syncRecords.count { it.itemType == "chat" && it.title != myRoleName && it.createdAt > lastReadChatTime }
+                }
+                val chatTabTitle = if (unreadChatCount > 0) "Чат ($unreadChatCount)" else "Чат"
+
                 TabRow(selectedTabIndex = selectedTab.coerceIn(0, 2)) {
                     if (!isSponsorRole) {
                         Tab(
@@ -1113,7 +1165,8 @@ fun TaskTrackerApp() {
                         Tab(
                             selected = selectedTab == 2,
                             onClick = { selectedTab = 2 },
-                            text = { Text("Чат", fontWeight = FontWeight.SemiBold) }
+                            text = { Text(chatTabTitle, fontWeight = FontWeight.SemiBold) }
+
                         )
                     } else {
                         Tab(
@@ -1133,7 +1186,7 @@ fun TaskTrackerApp() {
                         Tab(
                             selected = selectedTab == 2,
                             onClick = { selectedTab = 2 },
-                            text = { Text("Чат", fontWeight = FontWeight.SemiBold) }
+                            text = { Text(chatTabTitle, fontWeight = FontWeight.SemiBold) }
                         )
                     }
                 }
