@@ -187,8 +187,8 @@ fun parseCoordinatesFromText(rawText: String): Pair<String, String>? {
     val cleaned = rawText.trim()
     val urlMatch = Regex("""(?:pt=|ll=|whatshere\[point\]=)(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)""").find(cleaned)
     if (urlMatch != null) {
-        val lon = urlMatch.groupValues[1].toDoubleOrNull()
-        val lat = urlMatch.groupValues[2].toDoubleOrNull()
+        val lon = urlMatch.groupValues.getOrElse(1) { "" }.toDoubleOrNull()
+        val lat = urlMatch.groupValues.getOrElse(2) { "" }.toDoubleOrNull()
         if (lat != null && lon != null && lat in -90.0..90.0 && lon in -180.0..180.0) {
             val coordsDisplay = String.format(Locale.US, "%.6f, %.6f", lat, lon)
             return Pair(coordsDisplay, buildYandexMapsUrl(lat, lon))
@@ -196,8 +196,8 @@ fun parseCoordinatesFromText(rawText: String): Pair<String, String>? {
     }
     val pairMatch = Regex("""(-?\d{1,2}\.\d{3,})\s*[,;\s]+\s*(-?\d{1,3}\.\d{3,})""").find(cleaned)
     if (pairMatch != null) {
-        val lat = pairMatch.groupValues[1].toDoubleOrNull()
-        val lon = pairMatch.groupValues[2].toDoubleOrNull()
+        val lat = pairMatch.groupValues.getOrElse(1) { "" }.toDoubleOrNull()
+        val lon = pairMatch.groupValues.getOrElse(2) { "" }.toDoubleOrNull()
         if (lat != null && lon != null && lat in -90.0..90.0 && lon in -180.0..180.0) {
             val coordsDisplay = String.format(Locale.US, "%.6f, %.6f", lat, lon)
             return Pair(coordsDisplay, buildYandexMapsUrl(lat, lon))
@@ -1888,9 +1888,9 @@ suspend fun pollTelegramUpdates(
             if (text.contains("|") && wizardStep == 0) {
                 val parts = text.split("|").map { it.trim() }
                 if (parts.size >= 3) {
-                    val title = parts.ifEmpty { "Золотое задание" }
-                    val desc = parts
-                    val thirdCol = parts
+                    val title = parts.getOrElse(0) { "" }.ifEmpty { "Золотое задание" }
+                    val desc = parts.getOrElse(1) { "" }
+                    val thirdCol = parts.getOrElse(2) { "" }
                     val parsedTimers = parseTimerOptions(thirdCol)
                     val directReward = thirdCol.filter { it.isDigit() }.toIntOrNull() ?: 500
                     newGoldenTasks.add(
