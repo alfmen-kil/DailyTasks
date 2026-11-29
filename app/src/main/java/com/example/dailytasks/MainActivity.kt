@@ -1477,7 +1477,7 @@ fun TaskCard(
     hasReportForReview: Boolean,
     isTimerRunning: Boolean,
     onCooldown: Boolean,
-    isBlockedByOtherDaily: Boolean,
+    isBlockedByOtherDaily: Boolean = false,
     timerText: String?,
     onClick: () -> Unit
 ) {
@@ -1634,8 +1634,7 @@ suspend fun sendTelegramPayoutReport(
             return@withContext Result.failure(Exception("Не указан токен или Chat ID"))
         }
         val tasksBlock = if (completedTitles.isNotEmpty()) {
-            completedTitles.joinToString("
-") { "• $it" }
+            completedTitles.joinToString("\n") { "• $it" }
         } else {
             "• Все задания дня выполнены"
         }
