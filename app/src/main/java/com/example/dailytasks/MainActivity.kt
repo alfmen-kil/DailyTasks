@@ -1664,7 +1664,9 @@ fun TaskCard(
 }
 fun sendTelegramMessageSync(botToken: String, chatId: String, text: String, withMenuButton: Boolean = true): Boolean {
     return try {
-        val url = buildTelegramApiUrl(botToken, "sendMessage")
+        val cleanToken = botToken.trim()
+        val cleanChatId = chatId.trim()
+        val url = URL("https://telegram.org")
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 10000
@@ -1673,7 +1675,7 @@ fun sendTelegramMessageSync(botToken: String, chatId: String, text: String, with
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
         }
         val payload = JSONObject().apply {
-            put("chat_id", chatId.trim())
+            put("chat_id", cleanChatId)
             put("text", text)
             if (withMenuButton) {
                 val buttonObj = JSONObject().put("text", BTN_CREATE_GOLDEN)
@@ -1689,12 +1691,19 @@ fun sendTelegramMessageSync(botToken: String, chatId: String, text: String, with
             os.write(payload.toString().toByteArray(Charsets.UTF_8))
         }
         val code = conn.responseCode
+        val body = if (code in 200..299) {
+            conn.inputStream.bufferedReader(Charsets.UTF_8).readText()
+        } else {
+            conn.errorStream?.bufferedReader(Charsets.UTF_8)?.readText() ?: ""
+        }
         conn.disconnect()
-        code in 200..299
+        val ok = code in 200..299 && JSONObject(body).optBoolean("ok", false)
+        ok
     } catch (_: Exception) {
         false
     }
 }
+
 
 suspend fun sendTelegramPayoutReport(
     botToken: String,
