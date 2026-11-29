@@ -1402,7 +1402,6 @@ fun TaskTrackerApp() {
                                                 remoteLocationUrl = null,
                                                 remoteCoordinatesText = null
                                             )
-                                        }
                                     } else it
                                 }
                                 saveAll(
