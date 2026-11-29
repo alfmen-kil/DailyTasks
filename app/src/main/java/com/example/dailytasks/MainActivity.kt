@@ -93,7 +93,8 @@ data class TaskItem(
     val isScheduledTimeTask: Boolean = false,
     val scheduledTargetAt: Long = 0L,
     val remotePhotoPath: String? = null,
-    val remoteLocationUrl: String? = null
+    val remoteLocationUrl: String? = null,
+    val remoteLocationLabel: String? = null
 ) {
     val isChoiceTask: Boolean get() = timerOptions.size > 1
     val hasTimer: Boolean get() = timerOptions.isNotEmpty()
@@ -108,8 +109,8 @@ const val DAILY_COOLDOWN_MS = 30 * 60_000L
 const val TOLERANCE_MS = 5 * 60_000L
 const val MAX_DAILY_TASKS = 5
 const val DEFAULT_REMOTE_MINUTES = 15
-const val TIMER_CHANNEL_ID = "daily_tasks_final_channel_v3"
-const val PREFS_NAME = "dailytasks_final_prefs_v3"
+const val TIMER_CHANNEL_ID = "daily_tasks_final_channel_v4"
+const val PREFS_NAME = "dailytasks_final_prefs_v4"
 const val BTN_CREATE_GOLDEN = "✨ Создать Золотую карточку"
 
 fun buildTelegramApiUrl(botToken: String, method: String): URL {
@@ -300,7 +301,11 @@ class MainActivity : ComponentActivity() {
 }
 
 fun TaskItem.expectsLocation(): Boolean {
-    return isRemote && description.contains("геопозиц", ignoreCase = true)
+    if (!isRemote) return false
+    val combined = "$group $title $description"
+    return combined.contains("геолокац", ignoreCase = true) ||
+        combined.contains("геопозиц", ignoreCase = true) ||
+        combined.contains("координат", ignoreCase = true)
 }
 
 fun TaskItem.isPinnedScheduledActive(): Boolean {
@@ -369,7 +374,8 @@ fun TaskTrackerApp() {
                 chosenRewardRub = null,
                 scheduledTargetAt = 0L,
                 remotePhotoPath = null,
-                remoteLocationUrl = null
+                remoteLocationUrl = null,
+                remoteLocationLabel = null
             )
         }
         skippedTodayIds = emptySet()
@@ -394,7 +400,8 @@ fun TaskTrackerApp() {
                     chosenRewardRub = null,
                     scheduledTargetAt = 0L,
                     remotePhotoPath = null,
-                    remoteLocationUrl = null
+                    remoteLocationUrl = null,
+                    remoteLocationLabel = null
                 )
             }
         }
@@ -406,1025 +413,875 @@ fun TaskTrackerApp() {
         todayTaskIds = getOrGenerateTodayTaskIds(prefs, newDayKey, cleanedTasks, isRemote = false, forceRefresh = true)
         todayRemoteTaskIds = getOrGenerateTodayTaskIds(prefs, newDayKey, cleanedTasks, isRemote = true, forceRefresh = true) + pinnedIds
     }
-
-    LaunchedEffect(Unit) {
-        val savedDate = prefs.getString("active_day_key", "")
-        if (savedDate.isNullOrEmpty()) {
-            prefs.edit().putString("active_day_key", activeDayKey).apply()
-        } else if (savedDate != activeDayKey) {
-            resetMidnightNewDay(activeDayKey)
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(3000L)
-            val token = prefs.getString("tg_bot_token", "") ?: ""
-            val chatId = prefs.getString("tg_chat_id", "") ?: ""
-            if (token.isNotBlank() && chatId.isNotBlank()) {
-                val incoming = pollTelegramUpdates(context, prefs, token, chatId)
-                var updatedList = allTasks
-                var hasChanges = false
-                val now = System.currentTimeMillis()
-
-                if (incoming.goldenTasks.isNotEmpty()) {
-                    playSoundSignal(context, AppSound.TIMER_START)
-                    updatedList = updatedList + incoming.goldenTasks
-                    val updatedTodayIds = todayTaskIds + incoming.goldenTasks.map { it.id }
-                    todayTaskIds = updatedTodayIds
-                    prefs.edit().putStringSet("today_tasks_ids_personal", updatedTodayIds).apply()
-                    hasChanges = true
-
-                    val titles = incoming.goldenTasks.joinToString(", ") { it.title }
-                    showLoudNotification(
-                        context,
-                        (now % 100000).toInt(),
-                        "✨ Новая Золотая карточка!",
-                        titles
-                    )
-                }
-
-                for (locUrl in incoming.locationUrls) {
-                    val targetGeoTask = updatedList.firstOrNull {
-                        it.isRemote && it.id in todayRemoteTaskIds && !it.isCompleted &&
-                            it.expectsLocation() && !it.hasReportForReview && it.timerEndAt > 0L
-                    } ?: updatedList.firstOrNull {
-                        it.isRemote && it.id in todayRemoteTaskIds && !it.isCompleted &&
-                            it.expectsLocation() && !it.hasReportForReview
-                    }
-
-                    if (targetGeoTask != null) {
-                        if (targetGeoTask.isScheduledTimeTask && targetGeoTask.scheduledTargetAt > 0L &&
-                            now < (targetGeoTask.scheduledTargetAt - TOLERANCE_MS)
-                        ) {
-                            val fmtTime = SimpleDateFormat("dd.MM в HH:mm", Locale.getDefault()).format(Date(targetGeoTask.scheduledTargetAt))
-                            MainScope().launch(Dispatchers.IO) {
-                                sendTelegramMessageSync(
-                                    token, chatId,
-                                    "⏳ Слишком рано! Геопозицию по заданию «${targetGeoTask.title}» нужно прислать $fmtTime (±5 мин.).",
-                                    withMenuButton = true
-                                )
-                            }
-                            continue
-                        }
-
-                        scheduleTaskTimerAlarm(context, targetGeoTask, 0, 0, 0L)
-                        playSoundSignal(context, AppSound.TIMER_FINISH)
-                        updatedList = updatedList.map {
-                            if (it.id == targetGeoTask.id) {
-                                it.copy(timerEndAt = 0L, remoteLocationUrl = locUrl)
-                            } else it
-                        }
-                        hasChanges = true
-                        showLoudNotification(
-                            context,
-                            targetGeoTask.id.hashCode(),
-                            "📍 Геопозиция от спонсора!",
-                            "Проверьте координаты: ${targetGeoTask.title}"
-                        )
-                        MainScope().launch(Dispatchers.IO) {
-                            sendTelegramMessageSync(
-                                token, chatId,
-                                "📍 Геопозиция получена! Отправлена на проверку по заданию «${targetGeoTask.title}».",
-                                withMenuButton = true
-                            )
-                        }
-                    } else {
-                        MainScope().launch(Dispatchers.IO) {
-                            sendTelegramMessageSync(
-                                token, chatId,
-                                "ℹ️ Сейчас нет активного задания, ожидающего геопозицию.",
-                                withMenuButton = true
-                            )
-                        }
-                    }
-                }
-
-                for (photoPath in incoming.downloadedPhotoPaths) {
-                    val targetPhotoTask = updatedList.firstOrNull {
-                        it.isRemote && it.id in todayRemoteTaskIds && !it.isCompleted &&
-                            !it.expectsLocation() && !it.hasReportForReview && it.timerEndAt > 0L
-                    } ?: updatedList.firstOrNull {
-                        it.isRemote && it.id in todayRemoteTaskIds && !it.isCompleted &&
-                            !it.expectsLocation() && !it.hasReportForReview
-                    }
-
-                    if (targetPhotoTask != null) {
-                        if (targetPhotoTask.isScheduledTimeTask && targetPhotoTask.scheduledTargetAt > 0L &&
-                            now < (targetPhotoTask.scheduledTargetAt - TOLERANCE_MS)
-                        ) {
-                            val fmtTime = SimpleDateFormat("dd.MM в HH:mm", Locale.getDefault()).format(Date(targetPhotoTask.scheduledTargetAt))
-                            MainScope().launch(Dispatchers.IO) {
-                                sendTelegramMessageSync(
-                                    token, chatId,
-                                    "⏳ Слишком рано! Фотоотчёт по заданию «${targetPhotoTask.title}» нужно прислать $fmtTime (±5 мин.).",
-                                    withMenuButton = true
-                                )
-                            }
-                            continue
-                        }
-
-                        scheduleTaskTimerAlarm(context, targetPhotoTask, 0, 0, 0L)
-                        playSoundSignal(context, AppSound.TIMER_FINISH)
-                        updatedList = updatedList.map {
-                            if (it.id == targetPhotoTask.id) {
-                                it.copy(timerEndAt = 0L, remotePhotoPath = photoPath)
-                            } else it
-                        }
-                        hasChanges = true
-                        showLoudNotification(
-                            context,
-                            targetPhotoTask.id.hashCode(),
-                            "📸 Фотоотчёт от спонсора!",
-                            "Проверьте выполнение: ${targetPhotoTask.title}"
-                        )
-                        MainScope().launch(Dispatchers.IO) {
-                            sendTelegramMessageSync(
-                                token, chatId,
-                                "📸 Фото получено! Отправлено на проверку по заданию «${targetPhotoTask.title}».",
-                                withMenuButton = true
-                            )
-                        }
-                    } else {
-                        val waitingGeo = updatedList.firstOrNull {
-                            it.isRemote && it.id in todayRemoteTaskIds && !it.isCompleted && it.expectsLocation() && it.timerEndAt > 0L
-                        }
-                        if (waitingGeo != null) {
-                            MainScope().launch(Dispatchers.IO) {
-                                sendTelegramMessageSync(
-                                    token, chatId,
-                                    "📍 По заданию «${waitingGeo.title}» ожидается именно геопозиция (через скрепку → Геопозиция), а не фото.",
-                                    withMenuButton = true
-                                )
-                            }
-                        }
-                    }
-                }
-
                 if (hasChanges) {
                     saveAll(totalBalanceRub, updatedList)
                 }
             }
         }
     }
-            // Ежесекундный цикл: отслеживание полуночи 00:00 и окончания таймеров
-            LaunchedEffect(Unit) {
-                while (true) {
-                    delay(1000L)
-                    val current = System.currentTimeMillis()
-                    nowMillis = current
 
-                    val currentDay = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(current))
-                    if (currentDay != activeDayKey) {
-                        resetMidnightNewDay(currentDay)
-                        continue
-                    }
+    // Ежесекундный цикл: отслеживание полуночи 00:00 и окончания таймеров
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000L)
+            val current = System.currentTimeMillis()
+            nowMillis = current
 
-                    val allActiveIds = todayTaskIds + todayRemoteTaskIds
-                    val finishedTimers = allTasks.filter {
-                        it.id in allActiveIds && it.timerEndAt > 0L && current >= it.timerEndAt
-                    }
-                    if (finishedTimers.isNotEmpty()) {
-                        playSoundSignal(context, AppSound.TIMER_FINISH)
-                        var addedRub = 0
-                        val updated = allTasks.map { task ->
-                            if (task.id in allActiveIds && task.timerEndAt > 0L && current >= task.timerEndAt) {
-                                val baseReward = task.effectiveReward
-                                val mins = task.activeTimerMinutes ?: task.timerOptions.firstOrNull()?.minutes ?: DEFAULT_REMOTE_MINUTES
+            val currentDay = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(current))
+            if (currentDay != activeDayKey) {
+                resetMidnightNewDay(currentDay)
+                continue
+            }
 
-                                if (task.isRemote) {
-                                    // Спонсор просрочил время выполнения (или окно +5 мин.) -> удваиваем награду!
-                                    val doubled = baseReward * 2
-                                    addedRub += doubled
-                                    showLoudNotification(
-                                        context,
-                                        task.id.hashCode(),
-                                        "⏰ Спонсор просрочил: ${task.title}",
-                                        "Время вышло! Начислена двойная сумма +$doubled ₽"
+            val allActiveIds = todayTaskIds + todayRemoteTaskIds
+            val finishedTimers = allTasks.filter {
+                it.id in allActiveIds && it.timerEndAt > 0L && current >= it.timerEndAt
+            }
+            if (finishedTimers.isNotEmpty()) {
+                playSoundSignal(context, AppSound.TIMER_FINISH)
+                var addedRub = 0
+                val updated = allTasks.map { task ->
+                    if (task.id in allActiveIds && task.timerEndAt > 0L && current >= task.timerEndAt) {
+                        val baseReward = task.effectiveReward
+                        val mins = task.activeTimerMinutes ?: task.timerOptions.firstOrNull()?.minutes ?: DEFAULT_REMOTE_MINUTES
+
+                        if (task.isRemote) {
+                            val doubled = baseReward * 2
+                            addedRub += doubled
+                            showLoudNotification(
+                                context,
+                                task.id.hashCode(),
+                                "⏰ Спонсор просрочил: ${task.title}",
+                                "Время вышло! Начислена двойная сумма +$doubled ₽"
+                            )
+                            val token = prefs.getString("tg_bot_token", "") ?: ""
+                            val chatId = prefs.getString("tg_chat_id", "") ?: ""
+                            if (token.isNotBlank() && chatId.isNotBlank()) {
+                                MainScope().launch(Dispatchers.IO) {
+                                    sendTelegramMessageSync(
+                                        token, chatId,
+                                        "⏰ Время на задание «${task.title}» истекло! Сумма удвоена: +$doubled ₽.",
+                                        withMenuButton = true
                                     )
-                                    val token = prefs.getString("tg_bot_token", "") ?: ""
-                                    val chatId = prefs.getString("tg_chat_id", "") ?: ""
-                                    if (token.isNotBlank() && chatId.isNotBlank()) {
-                                        MainScope().launch(Dispatchers.IO) {
-                                            sendTelegramMessageSync(
-                                                token, chatId,
-                                                "⏰ Время на задание «${task.title}» истекло! Сумма удвоена: +$doubled ₽.",
-                                                withMenuButton = true
-                                            )
-                                        }
-                                    }
-                                    task.copy(timerEndAt = 0L, chosenRewardRub = doubled, isCompleted = true)
+                                }
+                            }
+                            task.copy(timerEndAt = 0L, chosenRewardRub = doubled, isCompleted = true)
+                        } else {
+                            addedRub += baseReward
+                            showLoudNotification(
+                                context,
+                                task.id.hashCode(),
+                                "Время вышло: ${task.title}",
+                                "Прошло $mins мин. Начислено +$baseReward ₽"
+                            )
+                            val isDaily = !task.isRemote && task.group.equals(DAILY_GROUP_NAME, ignoreCase = true)
+                            if (isDaily) {
+                                task.copy(timerEndAt = 0L, lastCompletedAt = current)
+                            } else {
+                                task.copy(timerEndAt = 0L, isCompleted = true)
+                            }
+                        }
+                    } else task
+                }
+                saveAll(totalBalanceRub + addedRub, updated)
+            }
+        }
+    }
+
+    var taskForAction by remember { mutableStateOf<TaskItem?>(null) }
+    var taskForUndo by remember { mutableStateOf<TaskItem?>(null) }
+    var taskForReportReview by remember { mutableStateOf<TaskItem?>(null) }
+    var showServiceMenu by remember { mutableStateOf(false) }
+    var showTelegramSettings by remember { mutableStateOf(false) }
+    var pendingRetryReport by remember { mutableStateOf<Pair<Int, List<String>>?>(null) }
+
+    fun skipTaskForToday(taskId: String) {
+        val updatedSkipped = skippedTodayIds + taskId
+        skippedTodayIds = updatedSkipped
+        prefs.edit().putStringSet("skipped_$activeDayKey", updatedSkipped).apply()
+    }
+
+    val personalFilePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            try {
+                val lines = context.contentResolver.openInputStream(uri)
+                    ?.bufferedReader(Charsets.UTF_8)
+                    ?.readLines()
+                    .orEmpty()
+                val imported = parseTasksFromLines(lines, isRemote = false)
+                if (imported.isNotEmpty()) {
+                    clearAllTimerRepeats(context, prefs)
+                    allTasks.filter { !it.isRemote && it.timerEndAt > 0L }.forEach { scheduleTaskTimerAlarm(context, it, 0, 0, 0L) }
+                    val keptRemote = allTasks.filter { it.isRemote }
+                    val merged = keptRemote + imported
+                    saveAll(totalBalanceRub, merged)
+                    todayTaskIds = getOrGenerateTodayTaskIds(prefs, activeDayKey, merged, isRemote = false, forceRefresh = true)
+                    android.widget.Toast.makeText(
+                        context, "Личные задачи обновлены: ${imported.size} шт.", android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    android.widget.Toast.makeText(
+                        context, "Не найдено задач в нужном формате", android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            } catch (_: Exception) {
+                android.widget.Toast.makeText(context, "Ошибка чтения файла", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val remoteFilePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            try {
+                val lines = context.contentResolver.openInputStream(uri)
+                    ?.bufferedReader(Charsets.UTF_8)
+                    ?.readLines()
+                    .orEmpty()
+                val imported = parseTasksFromLines(lines, isRemote = true)
+                if (imported.isNotEmpty()) {
+                    clearAllTimerRepeats(context, prefs)
+                    allTasks.filter { it.isRemote && !it.isPinnedScheduledActive() && it.timerEndAt > 0L }
+                        .forEach { scheduleTaskTimerAlarm(context, it, 0, 0, 0L) }
+                    val keptPersonalAndPinned = allTasks.filter { !it.isRemote || it.isPinnedScheduledActive() }
+                    val pinnedIds = keptPersonalAndPinned.filter { it.isPinnedScheduledActive() }.map { it.id }.toSet()
+                    val merged = keptPersonalAndPinned + imported
+                    saveAll(totalBalanceRub, merged)
+                    todayRemoteTaskIds = getOrGenerateTodayTaskIds(prefs, activeDayKey, merged, isRemote = true, forceRefresh = true) + pinnedIds
+                    android.widget.Toast.makeText(
+                        context, "Дистанционные задачи обновлены: ${imported.size} шт.", android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    android.widget.Toast.makeText(
+                        context, "Не найдено задач в нужном формате", android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            } catch (_: Exception) {
+                android.widget.Toast.makeText(context, "Ошибка чтения файла", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    if (showRewardCelebration) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFFFFE4EC))
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(28.dp)
+            ) {
+                Text(
+                    text = "Вы заработали $totalBalanceRub Рублей",
+                    fontSize = 34.sp,
+                    lineHeight = 42.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF880E4F),
+                    textAlign = TextAlign.Center
+                )
+                Button(
+                    onClick = {
+                        playSoundSignal(context, AppSound.GET_MONEY)
+                        val token = prefs.getString("tg_bot_token", "") ?: ""
+                        val chatId = prefs.getString("tg_chat_id", "") ?: ""
+                        val details = prefs.getString("tg_payout_details", "") ?: ""
+
+                        if (token.isNotBlank() && chatId.isNotBlank()) {
+                            val allActiveIds = todayTaskIds + todayRemoteTaskIds
+                            val doneTitles = allTasks
+                                .filter { it.id in allActiveIds && it.id !in skippedTodayIds && it.isCompleted }
+                                .map { "${it.title} (+${it.effectiveReward} ₽)" }
+                            val earnedAmount = totalBalanceRub
+
+                            MainScope().launch {
+                                val res = sendTelegramPayoutReport(
+                                    botToken = token,
+                                    chatId = chatId,
+                                    payoutDetails = details,
+                                    totalRub = earnedAmount,
+                                    completedTitles = doneTitles
+                                )
+                                if (res.isSuccess) {
+                                    android.widget.Toast.makeText(
+                                        context, "Отчёт отправлен в Telegram!", android.widget.Toast.LENGTH_LONG
+                                    ).show()
                                 } else {
-                                    addedRub += baseReward
-                                    showLoudNotification(
-                                        context,
-                                        task.id.hashCode(),
-                                        "Время вышло: ${task.title}",
-                                        "Прошло $mins мин. Начислено +$baseReward ₽"
-                                    )
-                                    val isDaily = task.group.equals(DAILY_GROUP_NAME, ignoreCase = true)
-                                    if (isDaily) {
-                                        task.copy(timerEndAt = 0L, lastCompletedAt = current)
-                                    } else {
-                                        task.copy(timerEndAt = 0L, isCompleted = true)
-                                    }
+                                    pendingRetryReport = Pair(earnedAmount, doneTitles)
                                 }
-                            } else task
+                            }
                         }
-                        saveAll(totalBalanceRub + addedRub, updated)
-                    }
-                }
-            }
-
-            var taskForAction by remember { mutableStateOf<TaskItem?>(null) }
-            var taskForUndo by remember { mutableStateOf<TaskItem?>(null) }
-            var taskForReportReview by remember { mutableStateOf<TaskItem?>(null) }
-            var showServiceMenu by remember { mutableStateOf(false) }
-            var showTelegramSettings by remember { mutableStateOf(false) }
-            var pendingRetryReport by remember { mutableStateOf<Pair<Int, List<String>>?>(null) }
-
-            fun skipTaskForToday(taskId: String) {
-                val updatedSkipped = skippedTodayIds + taskId
-                skippedTodayIds = updatedSkipped
-                prefs.edit().putStringSet("skipped_$activeDayKey", updatedSkipped).apply()
-            }
-
-            val personalFilePicker = rememberLauncherForActivityResult(
-                ActivityResultContracts.GetContent()
-            ) { uri: Uri? ->
-                if (uri != null) {
-                    try {
-                        val lines = context.contentResolver.openInputStream(uri)
-                            ?.bufferedReader(Charsets.UTF_8)
-                            ?.readLines()
-                            .orEmpty()
-                        val imported = parseTasksFromLines(lines, isRemote = false)
-                        if (imported.isNotEmpty()) {
-                            clearAllTimerRepeats(context, prefs)
-                            allTasks.filter { !it.isRemote && it.timerEndAt > 0L }.forEach { scheduleTaskTimerAlarm(context, it, 0, 0, 0L) }
-                            val keptRemote = allTasks.filter { it.isRemote }
-                            val merged = keptRemote + imported
-                            saveAll(totalBalanceRub, merged)
-                            todayTaskIds = getOrGenerateTodayTaskIds(prefs, activeDayKey, merged, isRemote = false, forceRefresh = true)
-                            android.widget.Toast.makeText(
-                                context, "Личные задачи обновлены: ${imported.size} шт.", android.widget.Toast.LENGTH_SHORT
-                            ).show()
-                        } else {
-                            android.widget.Toast.makeText(
-                                context, "Не найдено задач в нужном формате", android.widget.Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    } catch (_: Exception) {
-                        android.widget.Toast.makeText(context, "Ошибка чтения файла", android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-
-            val remoteFilePicker = rememberLauncherForActivityResult(
-                ActivityResultContracts.GetContent()
-            ) { uri: Uri? ->
-                if (uri != null) {
-                    try {
-                        val lines = context.contentResolver.openInputStream(uri)
-                            ?.bufferedReader(Charsets.UTF_8)
-                            ?.readLines()
-                            .orEmpty()
-                        val imported = parseTasksFromLines(lines, isRemote = true)
-                        if (imported.isNotEmpty()) {
-                            clearAllTimerRepeats(context, prefs)
-                            allTasks.filter { it.isRemote && !it.isPinnedScheduledActive() && it.timerEndAt > 0L }
-                                .forEach { scheduleTaskTimerAlarm(context, it, 0, 0, 0L) }
-                            val keptPersonalAndPinned = allTasks.filter { !it.isRemote || it.isPinnedScheduledActive() }
-                            val pinnedIds = keptPersonalAndPinned.filter { it.isPinnedScheduledActive() }.map { it.id }.toSet()
-                            val merged = keptPersonalAndPinned + imported
-                            saveAll(totalBalanceRub, merged)
-                            todayRemoteTaskIds = getOrGenerateTodayTaskIds(prefs, activeDayKey, merged, isRemote = true, forceRefresh = true) + pinnedIds
-                            android.widget.Toast.makeText(
-                                context, "Дистанционные задачи обновлены: ${imported.size} шт.", android.widget.Toast.LENGTH_SHORT
-                            ).show()
-                        } else {
-                            android.widget.Toast.makeText(
-                                context, "Не найдено задач в нужном формате", android.widget.Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    } catch (_: Exception) {
-                        android.widget.Toast.makeText(context, "Ошибка чтения файла", android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-
-            if (showRewardCelebration) {
-                Box(
+                        showRewardCelebration = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEC407A)),
                     modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(0xFFFFE4EC))
-                        .padding(24.dp),
-                    contentAlignment = Alignment.Center
+                        .fillMaxWidth()
+                        .height(58.dp)
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(28.dp)
-                    ) {
+                    Text(
+                        text = "Я Получила",
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    Scaffold(
+        topBar = {
+            Column {
+                TopAppBar(
+                    title = {
                         Text(
-                            text = "Вы заработали $totalBalanceRub Рублей",
-                            fontSize = 34.sp,
-                            lineHeight = 42.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF880E4F),
-                            textAlign = TextAlign.Center
+                            text = "Баланс: $totalBalanceRub ₽",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
                         )
-                        Button(
-                            onClick = {
-                                playSoundSignal(context, AppSound.GET_MONEY)
-                                val token = prefs.getString("tg_bot_token", "") ?: ""
-                                val chatId = prefs.getString("tg_chat_id", "") ?: ""
-                                val details = prefs.getString("tg_payout_details", "") ?: ""
-
-                                if (token.isNotBlank() && chatId.isNotBlank()) {
-                                    val allActiveIds = todayTaskIds + todayRemoteTaskIds
-                                    val doneTitles = allTasks
-                                        .filter { it.id in allActiveIds && it.id !in skippedTodayIds && it.isCompleted }
-                                        .map { "${it.title} (+${it.effectiveReward} ₽)" }
-                                    val earnedAmount = totalBalanceRub
-
-                                    MainScope().launch {
-                                        val res = sendTelegramPayoutReport(
-                                            botToken = token,
-                                            chatId = chatId,
-                                            payoutDetails = details,
-                                            totalRub = earnedAmount,
-                                            completedTitles = doneTitles
-                                        )
-                                        if (res.isSuccess) {
-                                            android.widget.Toast.makeText(
-                                                context, "Отчёт отправлен в Telegram!", android.widget.Toast.LENGTH_LONG
-                                            ).show()
-                                        } else {
-                                            pendingRetryReport = Pair(earnedAmount, doneTitles)
+                    },
+                    actions = {
+                        Box {
+                            TextButton(onClick = { showServiceMenu = true }) {
+                                Icon(Icons.Default.Settings, contentDescription = "Сервис")
+                                Spacer(Modifier.width(4.dp))
+                                Text("Сервис")
+                            }
+                            DropdownMenu(
+                                expanded = showServiceMenu,
+                                onDismissRequest = { showServiceMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Новые задания на день") },
+                                    onClick = {
+                                        showServiceMenu = false
+                                        val prevPersonal = todayTaskIds
+                                        val prevRemote = todayRemoteTaskIds
+                                        clearAllTimerRepeats(context, prefs)
+                                        val resetList = allTasks.filter { !it.isGolden }.map { task ->
+                                            if (task.isPinnedScheduledActive()) {
+                                                task
+                                            } else {
+                                                if (task.timerEndAt > 0L) scheduleTaskTimerAlarm(context, task, 0, 0, 0L)
+                                                task.copy(
+                                                    isCompleted = false,
+                                                    timerEndAt = 0L,
+                                                    lastCompletedAt = 0L,
+                                                    activeTimerMinutes = null,
+                                                    chosenRewardRub = null,
+                                                    scheduledTargetAt = 0L,
+                                                    remotePhotoPath = null,
+                                                    remoteLocationUrl = null,
+                                                    remoteLocationLabel = null
+                                                )
+                                            }
                                         }
+                                        val pinnedIds = resetList.filter { it.isPinnedScheduledActive() }.map { it.id }.toSet()
+                                        skippedTodayIds = emptySet()
+                                        prefs.edit().remove("skipped_$activeDayKey").apply()
+                                        saveAll(totalBalanceRub, resetList)
+                                        todayTaskIds = getOrGenerateTodayTaskIds(
+                                            prefs, activeDayKey, resetList, isRemote = false, forceRefresh = true, excludeIds = prevPersonal
+                                        )
+                                        todayRemoteTaskIds = getOrGenerateTodayTaskIds(
+                                            prefs, activeDayKey, resetList, isRemote = true, forceRefresh = true, excludeIds = prevRemote
+                                        ) + pinnedIds
                                     }
-                                }
-                                showRewardCelebration = false
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEC407A)),
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Сбросить прогресс") },
+                                    onClick = {
+                                        showServiceMenu = false
+                                        resetCurrentProgressOnly()
+                                        android.widget.Toast.makeText(
+                                            context, "Прогресс и баланс сброшены", android.widget.Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Настройки Telegram") },
+                                    onClick = {
+                                        showServiceMenu = false
+                                        showTelegramSettings = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Загрузить мои задачи") },
+                                    onClick = {
+                                        showServiceMenu = false
+                                        personalFilePicker.launch("text/*")
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Загрузить дистанционные задачи") },
+                                    onClick = {
+                                        showServiceMenu = false
+                                        remoteFilePicker.launch("text/*")
+                                    }
+                                )
+                            }
+                        }
+                    }
+                )
+                TabRow(selectedTabIndex = selectedTab) {
+                    Tab(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        text = { Text("Мои задания") }
+                    )
+                    val pendingReportsCount = allTasks.count {
+                        (it.id in todayRemoteTaskIds || it.isPinnedScheduledActive()) && it.hasReportForReview
+                    }
+                    Tab(
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        text = {
+                            Text(if (pendingReportsCount > 0) "Дистанционные ($pendingReportsCount 📩)" else "Дистанционные")
+                        }
+                    )
+                }
+            }
+        }
+    ) { innerPadding ->
+        val visibleTasks = remember(allTasks, selectedTab, todayTaskIds, todayRemoteTaskIds) {
+            if (selectedTab == 0) {
+                allTasks.filter { it.id in todayTaskIds }
+            } else {
+                allTasks.filter { it.id in todayRemoteTaskIds || it.isPinnedScheduledActive() }
+            }
+        }
+
+        val hasActivePersonalDaily = remember(allTasks, todayTaskIds, nowMillis) {
+            allTasks.any { task ->
+                !task.isRemote &&
+                    task.id in todayTaskIds &&
+                    task.group.equals(DAILY_GROUP_NAME, ignoreCase = true) &&
+                    (task.timerEndAt > nowMillis || (task.lastCompletedAt > 0L && (task.lastCompletedAt + DAILY_COOLDOWN_MS) > nowMillis))
+            }
+        }
+
+        val allTodayIds = todayTaskIds + todayRemoteTaskIds
+        val activeForTodayClaim = allTasks.filter {
+            it.id in allTodayIds && it.id !in skippedTodayIds && !it.isPinnedScheduledActive()
+        }
+        val allCompleted = activeForTodayClaim.isNotEmpty() && activeForTodayClaim.all { task ->
+            val isDaily = !task.isRemote && task.group.equals(DAILY_GROUP_NAME, ignoreCase = true)
+            val onCooldown = isDaily && task.lastCompletedAt > 0L && (task.lastCompletedAt + DAILY_COOLDOWN_MS) > nowMillis
+            if (isDaily) (onCooldown || task.lastCompletedAt > 0L) else task.isCompleted
+        }
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(vertical = 12.dp)
+        ) {
+            items(visibleTasks, key = { it.id }) { task ->
+                val isDaily = !task.isRemote && task.group.equals(DAILY_GROUP_NAME, ignoreCase = true)
+                val isSkipped = task.id in skippedTodayIds
+
+                val timerRemainingMs = task.timerEndAt - nowMillis
+                val isTimerRunning = task.timerEndAt > 0L && timerRemainingMs > 0L
+
+                val cooldownRemainingMs = (task.lastCompletedAt + DAILY_COOLDOWN_MS) - nowMillis
+                val onCooldown = isDaily && task.lastCompletedAt > 0L && cooldownRemainingMs > 0L
+                val isDone = if (isDaily) onCooldown else task.isCompleted
+                val isBlockedByOtherDaily = isDaily && !isDone && !isTimerRunning && hasActivePersonalDaily
+
+                val activeTimerText = when {
+                    !task.remoteLocationUrl.isNullOrEmpty() && !isDone -> "📍 Гео"
+                    !task.remotePhotoPath.isNullOrEmpty() && !isDone -> "📸 Фото"
+                    task.isPinnedScheduledActive() && task.scheduledTargetAt > 0L -> {
+                        val fmt = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date(task.scheduledTargetAt))
+                        "📅 $fmt"
+                    }
+                    isTimerRunning -> {
+                        val totalSec = (timerRemainingMs / 1000L).coerceAtLeast(0L)
+                        "%02d:%02d".format(totalSec / 60, totalSec % 60)
+                    }
+                    onCooldown -> {
+                        val totalSec = (cooldownRemainingMs / 1000L).coerceAtLeast(0L)
+                        "%02d:%02d".format(totalSec / 60, totalSec % 60)
+                    }
+                    else -> null
+                }
+
+                val priceLabel = if (task.isChoiceTask && task.chosenRewardRub == null && !isDone && !isTimerRunning && !task.hasReportForReview) {
+                    "по выбору"
+                } else {
+                    "+${task.effectiveReward} ₽"
+                }
+
+                TaskCard(
+                    title = task.title,
+                    priceLabel = priceLabel,
+                    isDone = isDone,
+                    isSkipped = isSkipped || isBlockedByOtherDaily,
+                    isGolden = task.isGolden,
+                    hasReportForReview = task.hasReportForReview,
+                    isTimerRunning = isTimerRunning || task.isPinnedScheduledActive(),
+                    onCooldown = onCooldown,
+                    timerText = activeTimerText,
+                    onClick = {
+                        if (isBlockedByOtherDaily) {
+                            android.widget.Toast.makeText(
+                                context,
+                                "Сначала завершите текущее повседневное задание",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        } else if (!isSkipped) {
+                            when {
+                                task.hasReportForReview -> taskForReportReview = task
+                                isDone || isTimerRunning || task.isPinnedScheduledActive() -> taskForUndo = task
+                                else -> taskForAction = task
+                            }
+                        }
+                    }
+                )
+            }
+
+            if (allCompleted) {
+                item(key = "claim_money_button") {
+                    Spacer(Modifier.height(8.dp))
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showRewardCelebration = true },
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFFF48FB1))
+                    ) {
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(58.dp)
+                                .padding(vertical = 20.dp),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "Я Получила",
-                                fontSize = 20.sp,
+                                text = "Забрать Деньги",
+                                style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White
                             )
                         }
                     }
                 }
-                return
             }
+        }
+                    val baseReward = task.effectiveReward
+                    val doubledReward = baseReward * 2
+                    val isDaily = !task.isRemote && task.group.equals(DAILY_GROUP_NAME, ignoreCase = true)
 
-            Scaffold(
-                topBar = {
-                    Column {
-                        TopAppBar(
-                            title = {
-                                Text(
-                                    text = "Баланс: $totalBalanceRub ₽",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold
-                                )
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = if (task.expectsLocation()) {
+                                "Спонсор прислал координаты:"
+                            } else {
+                                "Спонсор прислал фотоотчёт:"
                             },
-                            actions = {
-                                Box {
-                                    TextButton(onClick = { showServiceMenu = true }) {
-                                        Icon(Icons.Default.Settings, contentDescription = "Сервис")
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Сервис")
-                                    }
-                                    DropdownMenu(
-                                        expanded = showServiceMenu,
-                                        onDismissRequest = { showServiceMenu = false }
-                                    ) {
-                                        DropdownMenuItem(
-                                            text = { Text("Новые задания на день") },
-                                            onClick = {
-                                                showServiceMenu = false
-                                                val prevPersonal = todayTaskIds
-                                                val prevRemote = todayRemoteTaskIds
-                                                clearAllTimerRepeats(context, prefs)
-                                                val resetList = allTasks.filter { !it.isGolden }.map { task ->
-                                                    if (task.isPinnedScheduledActive()) {
-                                                        task
-                                                    } else {
-                                                        if (task.timerEndAt > 0L) scheduleTaskTimerAlarm(context, task, 0, 0, 0L)
-                                                        task.copy(
-                                                            isCompleted = false,
-                                                            timerEndAt = 0L,
-                                                            lastCompletedAt = 0L,
-                                                            activeTimerMinutes = null,
-                                                            chosenRewardRub = null,
-                                                            scheduledTargetAt = 0L,
-                                                            remotePhotoPath = null,
-                                                            remoteLocationUrl = null
-                                                        )
-                                                    }
-                                                }
-                                                val pinnedIds = resetList.filter { it.isPinnedScheduledActive() }.map { it.id }.toSet()
-                                                skippedTodayIds = emptySet()
-                                                prefs.edit().remove("skipped_$activeDayKey").apply()
-                                                saveAll(totalBalanceRub, resetList)
-                                                todayTaskIds = getOrGenerateTodayTaskIds(
-                                                    prefs, activeDayKey, resetList, isRemote = false, forceRefresh = true, excludeIds = prevPersonal
-                                                )
-                                                todayRemoteTaskIds = getOrGenerateTodayTaskIds(
-                                                    prefs, activeDayKey, resetList, isRemote = true, forceRefresh = true, excludeIds = prevRemote
-                                                ) + pinnedIds
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Сбросить прогресс") },
-                                            onClick = {
-                                                showServiceMenu = false
-                                                resetCurrentProgressOnly()
-                                                android.widget.Toast.makeText(
-                                                    context, "Прогресс и баланс сброшены", android.widget.Toast.LENGTH_SHORT
-                                                ).show()
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Настройки Telegram") },
-                                            onClick = {
-                                                showServiceMenu = false
-                                                showTelegramSettings = true
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Загрузить мои задачи") },
-                                            onClick = {
-                                                showServiceMenu = false
-                                                personalFilePicker.launch("text/*")
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Загрузить дистанционные задачи") },
-                                            onClick = {
-                                                showServiceMenu = false
-                                                remoteFilePicker.launch("text/*")
-                                            }
-                                        )
-                                    }
-                                }
-                            }
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
                         )
-                        TabRow(selectedTabIndex = selectedTab) {
-                            Tab(
-                                selected = selectedTab == 0,
-                                onClick = { selectedTab = 0 },
-                                text = { Text("Мои задания") }
-                            )
-                            val pendingReportsCount = allTasks.count {
-                                (it.id in todayRemoteTaskIds || it.isPinnedScheduledActive()) && it.hasReportForReview
-                            }
-                            Tab(
-                                selected = selectedTab == 1,
-                                onClick = { selectedTab = 1 },
-                                text = {
-                                    Text(if (pendingReportsCount > 0) "Дистанционные ($pendingReportsCount 📩)" else "Дистанционные")
-                                }
-                            )
-                        }
-                    }
-                }
-            ) { innerPadding ->
-                val visibleTasks = remember(allTasks, selectedTab, todayTaskIds, todayRemoteTaskIds) {
-                    if (selectedTab == 0) {
-                        allTasks.filter { it.id in todayTaskIds }
-                    } else {
-                        allTasks.filter { it.id in todayRemoteTaskIds || it.isPinnedScheduledActive() }
-                    }
-                }
 
-                val allTodayIds = todayTaskIds + todayRemoteTaskIds
-                val activeForTodayClaim = allTasks.filter {
-                    it.id in allTodayIds && it.id !in skippedTodayIds && !it.isPinnedScheduledActive()
-                }
-                val allCompleted = activeForTodayClaim.isNotEmpty() && activeForTodayClaim.all { task ->
-                    val isDaily = task.group.equals(DAILY_GROUP_NAME, ignoreCase = true)
-                    val onCooldown = isDaily && task.lastCompletedAt > 0L && (task.lastCompletedAt + DAILY_COOLDOWN_MS) > nowMillis
-                    if (isDaily) (onCooldown || task.lastCompletedAt > 0L) else task.isCompleted
-                }
-
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                        .padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(vertical = 12.dp)
-                ) {
-                    items(visibleTasks, key = { it.id }) { task ->
-                        val isDaily = task.group.equals(DAILY_GROUP_NAME, ignoreCase = true)
-                        val isSkipped = task.id in skippedTodayIds
-
-                        val timerRemainingMs = task.timerEndAt - nowMillis
-                        val isTimerRunning = task.timerEndAt > 0L && timerRemainingMs > 0L
-
-                        val cooldownRemainingMs = (task.lastCompletedAt + DAILY_COOLDOWN_MS) - nowMillis
-                        val onCooldown = isDaily && task.lastCompletedAt > 0L && cooldownRemainingMs > 0L
-                        val isDone = if (isDaily) onCooldown else task.isCompleted
-
-                        val activeTimerText = when {
-                            !task.remoteLocationUrl.isNullOrEmpty() && !isDone -> "📍 Гео"
-                            !task.remotePhotoPath.isNullOrEmpty() && !isDone -> "📸 Фото"
-                            task.isPinnedScheduledActive() && task.scheduledTargetAt > 0L -> {
-                                val fmt = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date(task.scheduledTargetAt))
-                                "📅 $fmt"
-                            }
-                            isTimerRunning -> {
-                                val totalSec = (timerRemainingMs / 1000L).coerceAtLeast(0L)
-                                "%02d:%02d".format(totalSec / 60, totalSec % 60)
-                            }
-                            onCooldown -> {
-                                val totalSec = (cooldownRemainingMs / 1000L).coerceAtLeast(0L)
-                                "%02d:%02d".format(totalSec / 60, totalSec % 60)
-                            }
-                            else -> null
-                        }
-
-                        val priceLabel = if (task.isChoiceTask && task.chosenRewardRub == null && !isDone && !isTimerRunning && !task.hasReportForReview) {
-                            "по выбору"
-                        } else {
-                            "+${task.effectiveReward} ₽"
-                        }
-
-                        TaskCard(
-                            title = task.title,
-                            priceLabel = priceLabel,
-                            isDone = isDone,
-                            isSkipped = isSkipped,
-                            isGolden = task.isGolden,
-                            hasReportForReview = task.hasReportForReview,
-                            isTimerRunning = isTimerRunning || task.isPinnedScheduledActive(),
-                            onCooldown = onCooldown,
-                            timerText = activeTimerText,
-                            onClick = {
-                                if (!isSkipped) {
-                                    when {
-                                        task.hasReportForReview -> taskForReportReview = task
-                                        isDone || isTimerRunning || task.isPinnedScheduledActive() -> taskForUndo = task
-                                        else -> taskForAction = task
-                                    }
-                                }
-                            }
-                        )
-                    }
-
-                    if (allCompleted) {
-                        item(key = "claim_money_button") {
-                            Spacer(Modifier.height(8.dp))
+                        if (task.expectsLocation() && !task.remoteLocationUrl.isNullOrEmpty()) {
                             Card(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { showRewardCelebration = true },
-                                colors = CardDefaults.cardColors(containerColor = Color(0xFFF48FB1))
+                                colors = CardDefaults.cardColors(containerColor = Color(0xFFE3F2FD)),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 20.dp),
-                                    contentAlignment = Alignment.Center
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Text(
-                                        text = "Забрать Деньги",
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White
+                                        text = task.remoteLocationUrl,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color(0xFF0D47A1)
                                     )
+                                    Button(
+                                        onClick = { openMapUrl(context, task.remoteLocationUrl) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1976D2))
+                                    ) {
+                                        Icon(Icons.Default.LocationOn, contentDescription = null)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Открыть на Яндекс-Картах")
+                                    }
                                 }
                             }
+                        } else if (!task.remotePhotoPath.isNullOrEmpty()) {
+                            val bmp = remember(task.remotePhotoPath) {
+                                BitmapFactory.decodeFile(task.remotePhotoPath)
+                            }
+                            if (bmp != null) {
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = "Фотоотчёт",
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 280.dp)
+                                        .clip(RoundedCornerShape(12.dp)),
+                                    contentScale = ContentScale.Fit
+                                )
+                            } else {
+                                Text("Не удалось загрузить изображение", color = Color.Red)
+                            }
                         }
-                    }
-                }
-        taskForAction?.let { task ->
-            val isDaily = task.group.equals(DAILY_GROUP_NAME, ignoreCase = true)
-            val isGeo = task.expectsLocation()
 
-            AlertDialog(
-                onDismissRequest = { taskForAction = null },
-                title = { Text(task.title) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (task.description.isNotBlank()) {
-                            Text(
-                                text = task.description,
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                        }
-                        if (!task.isChoiceTask) {
-                            val singleTimer = task.timerOptions.firstOrNull()
-                            val infoText = when {
-                                task.isScheduledTimeTask -> "Назначьте дату и время (±5 мин.) • Награда: +${task.rewardRub} ₽ (при просрочке или отказе: +${task.rewardRub * 2} ₽)"
-                                task.isRemote -> {
-                                    val mins = singleTimer?.minutes ?: DEFAULT_REMOTE_MINUTES
-                                    val rew = singleTimer?.rewardRub ?: task.rewardRub
-                                    "Время спонсору: $mins мин. • Награда: +$rew ₽ (при просрочке или отказе: +${rew * 2} ₽)"
-                                }
-                                singleTimer != null -> "Таймер: ${singleTimer.minutes} мин. • Награда: +${singleTimer.rewardRub} ₽"
-                                else -> "Награда: +${task.rewardRub} ₽"
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    val updated = allTasks.map {
+                                        if (it.id == task.id) {
+                                            if (isDaily) {
+                                                it.copy(
+                                                    lastCompletedAt = System.currentTimeMillis(),
+                                                    chosenRewardRub = baseReward,
+                                                    remotePhotoPath = null,
+                                                    remoteLocationUrl = null,
+                                                    scheduledTargetAt = 0L
+                                                )
+                                            } else {
+                                                it.copy(
+                                                    isCompleted = true,
+                                                    chosenRewardRub = baseReward,
+                                                    remotePhotoPath = null,
+                                                    remoteLocationUrl = null,
+                                                    scheduledTargetAt = 0L
+                                                )
+                                            }
+                                        } else it
+                                    }
+                                    saveAll(totalBalanceRub + baseReward, updated)
+                                    taskForReportReview = null
+
+                                    val token = prefs.getString("tg_bot_token", "") ?: ""
+                                    val chatId = prefs.getString("tg_chat_id", "") ?: ""
+                                    if (token.isNotBlank() && chatId.isNotBlank()) {
+                                        MainScope().launch(Dispatchers.IO) {
+                                            sendTelegramMessageSync(
+                                                token, chatId,
+                                                "✅ Выполнение задания «${task.title}» подтверждено! Начислено +$baseReward ₽.",
+                                                withMenuButton = true
+                                            )
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32))
+                            ) {
+                                Text("Подтвердить (+$baseReward ₽)", textAlign = TextAlign.Center)
                             }
-                            Text(
-                                text = infoText,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
+
+                            Button(
+                                onClick = {
+                                    val updated = allTasks.map {
+                                        if (it.id == task.id) {
+                                            if (isDaily) {
+                                                it.copy(
+                                                    lastCompletedAt = System.currentTimeMillis(),
+                                                    chosenRewardRub = doubledReward,
+                                                    remotePhotoPath = null,
+                                                    remoteLocationUrl = null,
+                                                    scheduledTargetAt = 0L
+                                                )
+                                            } else {
+                                                it.copy(
+                                                    isCompleted = true,
+                                                    chosenRewardRub = doubledReward,
+                                                    remotePhotoPath = null,
+                                                    remoteLocationUrl = null,
+                                                    scheduledTargetAt = 0L
+                                                )
+                                            }
+                                        } else it
+                                    }
+                                    saveAll(totalBalanceRub + doubledReward, updated)
+                                    taskForReportReview = null
+
+                                    val token = prefs.getString("tg_bot_token", "") ?: ""
+                                    val chatId = prefs.getString("tg_chat_id", "") ?: ""
+                                    if (token.isNotBlank() && chatId.isNotBlank()) {
+                                        MainScope().launch(Dispatchers.IO) {
+                                            sendTelegramMessageSync(
+                                                token, chatId,
+                                                "❌ Отчёт по заданию «${task.title}» отклонён! Сумма удвоена: +$doubledReward ₽.",
+                                                withMenuButton = true
+                                            )
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC62828))
+                            ) {
+                                Text("Отклонить (+$doubledReward ₽)", textAlign = TextAlign.Center)
+                            }
                         }
                     }
                 },
-                confirmButton = {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (task.isRemote && task.isScheduledTimeTask) {
-                            Button(
-                                onClick = {
-                                    val token = prefs.getString("tg_bot_token", "") ?: ""
-                                    val chatId = prefs.getString("tg_chat_id", "") ?: ""
-                                    if (token.isBlank() || chatId.isBlank()) {
-                                        android.widget.Toast.makeText(
-                                            context, "Сначала укажите токен и Chat ID в Настройках Telegram", android.widget.Toast.LENGTH_LONG
-                                        ).show()
-                                        return@Button
-                                    }
-                                    val cal = Calendar.getInstance()
-                                    DatePickerDialog(
-                                        context,
-                                        { _, year, month, dayOfMonth ->
-                                            TimePickerDialog(
-                                                context,
-                                                { _, hourOfDay, minute ->
-                                                    val chosenCal = Calendar.getInstance().apply {
-                                                        set(year, month, dayOfMonth, hourOfDay, minute, 0)
-                                                        set(Calendar.MILLISECOND, 0)
-                                                    }
-                                                    val targetMillis = chosenCal.timeInMillis
-                                                    if (targetMillis <= System.currentTimeMillis()) {
-                                                        android.widget.Toast.makeText(
-                                                            context, "Выберите время в будущем", android.widget.Toast.LENGTH_SHORT
-                                                        ).show()
-                                                        return@TimePickerDialog
-                                                    }
-                                                    playSoundSignal(context, AppSound.TIMER_START)
-                                                    val deadlineMillis = targetMillis + TOLERANCE_MS
-                                                    val updated = allTasks.map {
-                                                        if (it.id == task.id) {
-                                                            it.copy(
-                                                                scheduledTargetAt = targetMillis,
-                                                                timerEndAt = deadlineMillis,
-                                                                chosenRewardRub = task.rewardRub,
-                                                                remotePhotoPath = null,
-                                                                remoteLocationUrl = null
-                                                            )
-                                                        } else it
-                                                    }
-                                                    scheduleTaskTimerAlarm(context, task, 0, task.rewardRub, deadlineMillis)
-                                                    saveAll(totalBalanceRub, updated)
-                                                    taskForAction = null
-
-                                                    val fmtStr = SimpleDateFormat("dd.MM.yyyy в HH:mm", Locale.getDefault()).format(Date(targetMillis))
-                                                    val reportInstruction = if (isGeo) {
-                                                        "📍 Пришлите вашу геопозицию (через скрепку → Геопозиция) в этот чат в окно ±5 минут от назначенного времени!"
-                                                    } else {
-                                                        "📸 Пришлите фотоотчёт в этот чат в окно ±5 минут от назначенного времени!"
-                                                    }
-                                                    MainScope().launch(Dispatchers.IO) {
-                                                        val msg = buildString {
-                                                            appendLine("📅 Запланированное задание для спонсора!")
-                                                            appendLine()
-                                                            appendLine("📌 Задание: ${task.title}")
-                                                            if (task.description.isNotBlank()) {
-                                                                appendLine("📝 Описание: ${task.description}")
-                                                            }
-                                                            appendLine("🕒 Время выполнения: $fmtStr (±5 мин.)")
-                                                            appendLine("💰 Награда: ${task.rewardRub} ₽ (при просрочке или отказе: ${task.rewardRub * 2} ₽)")
-                                                            appendLine()
-                                                            append(reportInstruction)
-                                                        }
-                                                        sendTelegramMessageSync(token, chatId, msg, withMenuButton = true)
-                                                    }
-                                                },
-                                                cal.get(Calendar.HOUR_OF_DAY),
-                                                cal.get(Calendar.MINUTE),
-                                                true
-                                            ).show()
-                                        },
-                                        cal.get(Calendar.YEAR),
-                                        cal.get(Calendar.MONTH),
-                                        cal.get(Calendar.DAY_OF_MONTH)
-                                    ).apply {
-                                        datePicker.minDate = System.currentTimeMillis() - 1000L
-                                    }.show()
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(Icons.Default.Send, contentDescription = null)
-                                Spacer(Modifier.width(6.dp))
-                                Text("Выбрать дату и время")
-                            }
-                        } else if (task.isRemote) {
-                            val optionsToShow = if (task.timerOptions.isNotEmpty()) {
-                                task.timerOptions
-                            } else {
-                                listOf(TimerOption(DEFAULT_REMOTE_MINUTES, task.rewardRub))
-                            }
-                            optionsToShow.forEach { option ->
-                                Button(
-                                    onClick = {
-                                        val token = prefs.getString("tg_bot_token", "") ?: ""
-                                        val chatId = prefs.getString("tg_chat_id", "") ?: ""
-                                        if (token.isBlank() || chatId.isBlank()) {
-                                            android.widget.Toast.makeText(
-                                                context, "Сначала укажите токен и Chat ID в Настройках Telegram", android.widget.Toast.LENGTH_LONG
-                                            ).show()
-                                            return@Button
-                                        }
-                                        playSoundSignal(context, AppSound.TIMER_START)
-                                        val endAt = System.currentTimeMillis() + (option.minutes * 60_000L)
-                                        val updated = allTasks.map {
-                                            if (it.id == task.id) {
-                                                it.copy(
-                                                    activeTimerMinutes = option.minutes,
-                                                    chosenRewardRub = option.rewardRub,
-                                                    timerEndAt = endAt,
-                                                    remotePhotoPath = null,
-                                                    remoteLocationUrl = null
-                                                )
-                                            } else it
-                                        }
-                                        scheduleTaskTimerAlarm(context, task, option.minutes, option.rewardRub, endAt)
-                                        saveAll(totalBalanceRub, updated)
-                                        taskForAction = null
-
-                                        val reportInstruction = if (isGeo) {
-                                            "📍 Пришлите вашу геопозицию (через скрепку → Геопозиция) в этот чат до истечения времени!"
-                                        } else {
-                                            "📸 Пришлите фотоотчёт прямо в этот чат до истечения времени!"
-                                        }
-                                        MainScope().launch(Dispatchers.IO) {
-                                            val msg = buildString {
-                                                appendLine("🎯 Новое дистанционное задание для спонсора!")
-                                                appendLine()
-                                                appendLine("📌 Задание: ${task.title}")
-                                                if (task.description.isNotBlank()) {
-                                                    appendLine("📝 Описание: ${task.description}")
-                                                }
-                                                appendLine("⏳ Отведено времени: ${option.minutes} мин.")
-                                                appendLine("💰 Награда: ${option.rewardRub} ₽ (при просрочке или отказе: ${option.rewardRub * 2} ₽)")
-                                                appendLine()
-                                                append(reportInstruction)
-                                            }
-                                            sendTelegramMessageSync(token, chatId, msg, withMenuButton = true)
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Icon(Icons.Default.Send, contentDescription = null)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        if (optionsToShow.size > 1) {
-                                            "Отправить (${option.minutes} мин. — ${option.rewardRub} ₽)"
-                                        } else {
-                                            "Отправить спонсору (${option.minutes} мин.)"
-                                        }
-                                    )
-                                }
-                            }
-                        } else if (task.isChoiceTask) {
-                            task.timerOptions.forEach { option ->
-                                Button(
-                                    onClick = {
-                                        playSoundSignal(context, AppSound.TIMER_START)
-                                        val endAt = System.currentTimeMillis() + (option.minutes * 60_000L)
-                                        val updated = allTasks.map {
-                                            if (it.id == task.id) {
-                                                it.copy(
-                                                    activeTimerMinutes = option.minutes,
-                                                    chosenRewardRub = option.rewardRub,
-                                                    timerEndAt = endAt
-                                                )
-                                            } else it
-                                        }
-                                        scheduleTaskTimerAlarm(context, task, option.minutes, option.rewardRub, endAt)
-                                        saveAll(totalBalanceRub, updated)
-                                        taskForAction = null
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Icon(Icons.Default.PlayArrow, contentDescription = null)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("${option.minutes} мин. — ${option.rewardRub} ₽")
-                                }
-                            }
-                        } else if (task.hasTimer) {
-                            val option = task.timerOptions.first()
-                            Button(
-                                onClick = {
-                                    playSoundSignal(context, AppSound.TIMER_START)
-                                    val endAt = System.currentTimeMillis() + (option.minutes * 60_000L)
-                                    val updated = allTasks.map {
-                                        if (it.id == task.id) {
-                                            it.copy(
-                                                activeTimerMinutes = option.minutes,
-                                                chosenRewardRub = option.rewardRub,
-                                                timerEndAt = endAt
-                                            )
-                                        } else it
-                                    }
-                                    scheduleTaskTimerAlarm(context, task, option.minutes, option.rewardRub, endAt)
-                                    saveAll(totalBalanceRub, updated)
-                                    taskForAction = null
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = null)
-                                Spacer(Modifier.width(6.dp))
-                                Text("Запустить отсчёт")
-                            }
-                        } else {
-                            Button(
-                                onClick = {
-                                    val updated = allTasks.map {
-                                        if (it.id == task.id) {
-                                            if (isDaily) it.copy(lastCompletedAt = System.currentTimeMillis())
-                                            else it.copy(isCompleted = true)
-                                        } else it
-                                    }
-                                    saveAll(totalBalanceRub + task.rewardRub, updated)
-                                    taskForAction = null
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Выполнено")
-                            }
-                        }
-
-                        OutlinedButton(
-                            onClick = { taskForAction = null },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Не сейчас")
-                        }
-
-                        TextButton(
-                            onClick = {
-                                skipTaskForToday(task.id)
-                                taskForAction = null
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Не сегодня")
-                        }
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { taskForReportReview = null }) {
+                        Text("Закрыть")
                     }
                 }
             )
         }
 
-        taskForReportReview?.let { task ->
-            val baseReward = task.effectiveReward
-            val doubledReward = baseReward * 2
-            val hasGeo = !task.remoteLocationUrl.isNullOrEmpty()
-            val photoBitmap = remember(task.remotePhotoPath) {
-                try {
-                    task.remotePhotoPath?.let { path ->
-                        if (File(path).exists()) BitmapFactory.decodeFile(path) else null
-                    }
-                } catch (_: Exception) {
-                    null
-                }
-            }
+        // Диалог действий с карточкой (запуск таймера / отправка желания / выбор даты и времени)
+        taskForAction?.let { task ->
+            val isDaily = !task.isRemote && task.group.equals(DAILY_GROUP_NAME, ignoreCase = true)
+            var selectedOption by remember(task.id) { mutableStateOf(task.timerOptions.firstOrNull()) }
 
             AlertDialog(
-                onDismissRequest = { taskForReportReview = null },
-                title = { Text(if (hasGeo) "Геопозиция: ${task.title}" else "Фотоотчёт: ${task.title}") },
+                onDismissRequest = { taskForAction = null },
+                title = { Text(task.title, fontWeight = FontWeight.Bold) },
                 text = {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        if (hasGeo) {
-                            OutlinedButton(
-                                onClick = { openMapUrl(context, task.remoteLocationUrl!!) },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(Icons.Default.LocationOn, contentDescription = null)
-                                Spacer(Modifier.width(6.dp))
-                                Text("Открыть на Яндекс-Картах")
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (task.description.isNotBlank()) {
+                            Text(task.description, style = MaterialTheme.typography.bodyMedium)
+                        }
+
+                        if (task.isChoiceTask) {
+                            Text("Выберите вариант:", style = MaterialTheme.typography.labelLarge)
+                            task.timerOptions.forEach { opt ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { selectedOption = opt }
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    RadioButton(
+                                        selected = selectedOption == opt,
+                                        onClick = { selectedOption = opt }
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("${opt.minutes} мин. — ${opt.rewardRub} ₽")
+                                }
                             }
-                        } else if (photoBitmap != null) {
-                            Image(
-                                bitmap = photoBitmap.asImageBitmap(),
-                                contentDescription = "Фотоотчёт спонсора",
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 260.dp)
-                                    .clip(RoundedCornerShape(12.dp)),
-                                contentScale = ContentScale.Fit
+                        } else if (task.hasTimer) {
+                            val opt = task.timerOptions.first()
+                            Text(
+                                text = "Время: ${opt.minutes} мин. • Награда: +${opt.rewardRub} ₽",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                        } else if (task.isScheduledTimeTask) {
+                            Text(
+                                text = "Задание по расписанию (±5 мин.) • Награда: +${task.rewardRub} ₽",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
                             )
                         } else {
-                            Text("Отчёт получен, но предпросмотр недоступен.")
+                            Text(
+                                text = "Награда: +${task.rewardRub} ₽",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
                         }
-                        Text(
-                            text = "Если одобрить — начислится +$baseReward ₽.\nЕсли не одобрить — начислится двойная сумма +$doubledReward ₽.",
-                            style = MaterialTheme.typography.bodySmall
-                        )
+
+                        if (task.isRemote) {
+                            val hint = if (task.expectsLocation()) {
+                                "📍 Ожидаются координаты из Яндекс-Карт."
+                            } else {
+                                "📸 Ожидается фотоотчёт от спонсора."
+                            }
+                            Text(hint, style = MaterialTheme.typography.bodySmall, color = Color(0xFF1565C0))
+                        }
                     }
                 },
                 confirmButton = {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
+                    val chosenOpt = if (task.isChoiceTask) selectedOption else task.timerOptions.firstOrNull()
+                    val finalReward = chosenOpt?.rewardRub ?: task.rewardRub
+                    val finalMinutes = chosenOpt?.minutes ?: DEFAULT_REMOTE_MINUTES
+
+                    if (task.isRemote && task.isScheduledTimeTask) {
                         Button(
                             onClick = {
+                                val cal = Calendar.getInstance()
+                                DatePickerDialog(
+                                    context,
+                                    { _, year, month, dayOfMonth ->
+                                        TimePickerDialog(
+                                            context,
+                                            { _, hourOfDay, minute ->
+                                                val targetCal = Calendar.getInstance().apply {
+                                                    set(year, month, dayOfMonth, hourOfDay, minute, 0)
+                                                    set(Calendar.MILLISECOND, 0)
+                                                }
+                                                val targetMillis = targetCal.timeInMillis
+                                                val deadlineMillis = targetMillis + TOLERANCE_MS
+                                                val fmt = SimpleDateFormat("dd.MM.yyyy в HH:mm", Locale.getDefault()).format(Date(targetMillis))
+
+                                                playSoundSignal(context, AppSound.TIMER_START)
+                                                val updated = allTasks.map {
+                                                    if (it.id == task.id) {
+                                                        it.copy(
+                                                            scheduledTargetAt = targetMillis,
+                                                            timerEndAt = deadlineMillis,
+                                                            chosenRewardRub = finalReward,
+                                                            remotePhotoPath = null,
+                                                            remoteLocationUrl = null
+                                                        )
+                                                    } else it
+                                                }
+                                                scheduleTaskTimerAlarm(context, task, 0, finalReward, deadlineMillis)
+                                                saveAll(totalBalanceRub, updated)
+
+                                                val token = prefs.getString("tg_bot_token", "") ?: ""
+                                                val chatId = prefs.getString("tg_chat_id", "") ?: ""
+                                                if (token.isNotBlank() && chatId.isNotBlank()) {
+                                                    val reqType = if (task.expectsLocation()) {
+                                                        "📍 Пришлите координаты из Яндекс-Карт"
+                                                    } else {
+                                                        "📸 Пришлите фотоотчёт"
+                                                    }
+                                                    val msg = "🗓 Запланированное желание!\n\n" +
+                                                        "📌 ${task.title}\n" +
+                                                        (if (task.description.isNotBlank()) "📝 ${task.description}\n" else "") +
+                                                        "⏰ Срок: $fmt (±5 мин.)\n" +
+                                                        "💰 Награда: $finalReward ₽ (при просрочке: ${finalReward * 2} ₽)\n\n" +
+                                                        "$reqType в окно ±5 минут от указанного времени."
+                                                    MainScope().launch(Dispatchers.IO) {
+                                                        sendTelegramMessageSync(token, chatId, msg, withMenuButton = true)
+                                                    }
+                                                }
+                                                taskForAction = null
+                                            },
+                                            cal.get(Calendar.HOUR_OF_DAY),
+                                            cal.get(Calendar.MINUTE),
+                                            true
+                                        ).show()
+                                    },
+                                    cal.get(Calendar.YEAR),
+                                    cal.get(Calendar.MONTH),
+                                    cal.get(Calendar.DAY_OF_MONTH)
+                                ).show()
+                            }
+                        ) {
+                            Icon(Icons.Default.Send, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Отправить своё желание")
+                        }
+                    } else if (task.isRemote) {
+                        Button(
+                            onClick = {
+                                val endAt = System.currentTimeMillis() + finalMinutes * 60_000L
+                                playSoundSignal(context, AppSound.TIMER_START)
                                 val updated = allTasks.map {
                                     if (it.id == task.id) {
                                         it.copy(
-                                            isCompleted = true,
-                                            chosenRewardRub = baseReward,
-                                            scheduledTargetAt = 0L,
+                                            activeTimerMinutes = finalMinutes,
+                                            chosenRewardRub = finalReward,
+                                            timerEndAt = endAt,
                                             remotePhotoPath = null,
                                             remoteLocationUrl = null
                                         )
                                     } else it
                                 }
-                                saveAll(totalBalanceRub + baseReward, updated)
-                                taskForReportReview = null
+                                scheduleTaskTimerAlarm(context, task, finalMinutes, finalReward, endAt)
+                                saveAll(totalBalanceRub, updated)
 
                                 val token = prefs.getString("tg_bot_token", "") ?: ""
                                 val chatId = prefs.getString("tg_chat_id", "") ?: ""
                                 if (token.isNotBlank() && chatId.isNotBlank()) {
+                                    val reqType = if (task.expectsLocation()) {
+                                        "📍 Пришлите координаты из Яндекс-Карт"
+                                    } else {
+                                        "📸 Пришлите фотоотчёт"
+                                    }
+                                    val msg = "💌 Новое желание!\n\n" +
+                                        "📌 ${task.title}\n" +
+                                        (if (task.description.isNotBlank()) "📝 ${task.description}\n" else "") +
+                                        "⏳ На выполнение: $finalMinutes мин.\n" +
+                                        "💰 Награда: $finalReward ₽ (при просрочке: ${finalReward * 2} ₽)\n\n" +
+                                        "$reqType до истечения таймера!"
                                     MainScope().launch(Dispatchers.IO) {
-                                        sendTelegramMessageSync(
-                                            token, chatId,
-                                            "✅ Отчёт по заданию «${task.title}» одобрен! Зачислено +$baseReward ₽.",
-                                            withMenuButton = true
-                                        )
+                                        sendTelegramMessageSync(token, chatId, msg, withMenuButton = true)
                                     }
                                 }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32)),
-                            modifier = Modifier.fillMaxWidth()
+                                taskForAction = null
+                            }
                         ) {
-                            Text("Одобрить (+$baseReward ₽)")
+                            Icon(Icons.Default.Send, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Отправить своё желание")
                         }
-
+                    } else if (task.hasTimer) {
                         Button(
                             onClick = {
+                                val endAt = System.currentTimeMillis() + finalMinutes * 60_000L
+                                playSoundSignal(context, AppSound.TIMER_START)
                                 val updated = allTasks.map {
                                     if (it.id == task.id) {
                                         it.copy(
-                                            isCompleted = true,
-                                            chosenRewardRub = doubledReward,
-                                            scheduledTargetAt = 0L,
-                                            remotePhotoPath = null,
-                                            remoteLocationUrl = null
+                                            activeTimerMinutes = finalMinutes,
+                                            chosenRewardRub = finalReward,
+                                            timerEndAt = endAt
                                         )
                                     } else it
                                 }
-                                saveAll(totalBalanceRub + doubledReward, updated)
-                                taskForReportReview = null
-
-                                val token = prefs.getString("tg_bot_token", "") ?: ""
-                                val chatId = prefs.getString("tg_chat_id", "") ?: ""
-                                if (token.isNotBlank() && chatId.isNotBlank()) {
-                                    MainScope().launch(Dispatchers.IO) {
-                                        sendTelegramMessageSync(
-                                            token, chatId,
-                                            "❌ Отчёт по заданию «${task.title}» не одобрен! Сумма удвоена: +$doubledReward ₽.",
-                                            withMenuButton = true
-                                        )
-                                    }
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                            modifier = Modifier.fillMaxWidth()
+                                scheduleTaskTimerAlarm(context, task, finalMinutes, finalReward, endAt)
+                                saveAll(totalBalanceRub, updated)
+                                taskForAction = null
+                            }
                         ) {
-                            Text("Не одобрить (+$doubledReward ₽)")
+                            Icon(Icons.Default.PlayArrow, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Запустить ($finalMinutes мин.)")
                         }
-
-                        TextButton(
-                            onClick = { taskForReportReview = null },
-                            modifier = Modifier.fillMaxWidth()
+                    } else {
+                        Button(
+                            onClick = {
+                                playSoundSignal(context, AppSound.TIMER_FINISH)
+                                val updated = allTasks.map {
+                                    if (it.id == task.id) {
+                                        if (isDaily) {
+                                            it.copy(lastCompletedAt = System.currentTimeMillis(), chosenRewardRub = finalReward)
+                                        } else {
+                                            it.copy(isCompleted = true, chosenRewardRub = finalReward)
+                                        }
+                                    } else it
+                                }
+                                saveAll(totalBalanceRub + finalReward, updated)
+                                taskForAction = null
+                            }
                         ) {
-                            Text("Посмотреть позже")
+                            Text("Выполнено (+$finalReward ₽)")
+                        }
+                    }
+                },
+                dismissButton = {
+                    Row {
+                        if (!task.isPinnedScheduledActive()) {
+                            TextButton(
+                                onClick = {
+                                    skipTaskForToday(task.id)
+                                    taskForAction = null
+                                }
+                            ) {
+                                Text("Пропустить")
+                            }
+                        }
+                        TextButton(onClick = { taskForAction = null }) {
+                            Text("Отмена")
                         }
                     }
                 }
             )
         }
         taskForUndo?.let { task ->
-            val isDaily = task.group.equals(DAILY_GROUP_NAME, ignoreCase = true)
+            val isPersonalDaily = !task.isRemote && task.group.equals(DAILY_GROUP_NAME, ignoreCase = true)
             val isTimerRunning = task.timerEndAt > System.currentTimeMillis()
             val rewardToDeduct = task.effectiveReward
 
@@ -1440,10 +1297,10 @@ fun TaskTrackerApp() {
                             )
                         }
                         val info = when {
-                            task.isPinnedScheduledActive() -> "Запланированное задание закреплено до назначенного времени. Отменить его и снять с экрана?"
-                            isTimerRunning && task.isRemote -> "Спонсор ещё выполняет задание. Остановить таймер и вернуть карточку в активные?"
+                            task.isPinnedScheduledActive() -> "Запланированное желание закреплено до назначенного времени. Отменить его и снять с экрана?"
+                            isTimerRunning && task.isRemote -> "Спонсор ещё выполняет желание. Остановить таймер и вернуть карточку в активные?"
                             isTimerRunning -> "Отсчёт времени ещё идёт. Остановить таймер и вернуть задание в активные?"
-                            isDaily -> "Задание на перезарядке (30 мин.). Отменить выполнение и вычесть $rewardToDeduct ₽?"
+                            isPersonalDaily -> "Задание на перезарядке (30 мин.). Отменить выполнение и вычесть $rewardToDeduct ₽?"
                             else -> "Задание выполнено. Вернуть его в активные и вычесть $rewardToDeduct ₽?"
                         }
                         Text(info, style = MaterialTheme.typography.bodySmall)
@@ -1462,7 +1319,8 @@ fun TaskTrackerApp() {
                                             chosenRewardRub = null,
                                             scheduledTargetAt = 0L,
                                             remotePhotoPath = null,
-                                            remoteLocationUrl = null
+                                            remoteLocationUrl = null,
+                                            remoteCoordinatesText = null
                                         )
                                     } else it
                                 }
@@ -1470,7 +1328,7 @@ fun TaskTrackerApp() {
                             } else {
                                 val updated = allTasks.map {
                                     if (it.id == task.id) {
-                                        if (isDaily) {
+                                        if (isPersonalDaily) {
                                             it.copy(
                                                 lastCompletedAt = 0L,
                                                 activeTimerMinutes = null,
@@ -1483,7 +1341,8 @@ fun TaskTrackerApp() {
                                                 chosenRewardRub = null,
                                                 scheduledTargetAt = 0L,
                                                 remotePhotoPath = null,
-                                                remoteLocationUrl = null
+                                                remoteLocationUrl = null,
+                                                remoteCoordinatesText = null
                                             )
                                         }
                                     } else it
@@ -1571,11 +1430,13 @@ fun TaskCard(
     hasReportForReview: Boolean,
     isTimerRunning: Boolean,
     onCooldown: Boolean,
+    isBlockedByOtherDaily: Boolean = false,
     timerText: String?,
     onClick: () -> Unit
 ) {
+    val isDisabled = isSkipped || isBlockedByOtherDaily
     val cardColor = when {
-        isSkipped -> Color(0xFFE0E0E0)
+        isDisabled -> Color(0xFFE0E0E0)
         isDone -> Color(0xFFAEE571)
         hasReportForReview -> Color(0xFFFFECB3)
         isGolden -> Color(0xFFFFD54F)
@@ -1583,7 +1444,7 @@ fun TaskCard(
     }
 
     val contentColor = when {
-        isSkipped -> Color(0xFF9E9E9E)
+        isDisabled -> Color(0xFF9E9E9E)
         else -> Color.Black
     }
 
@@ -1624,7 +1485,7 @@ fun TaskCard(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = when {
-                        isDone || isSkipped -> contentColor
+                        isDone || isDisabled -> contentColor
                         isGolden -> Color(0xFF6D4C00)
                         else -> Color(0xFF0277BD)
                     }
@@ -1634,10 +1495,15 @@ fun TaskCard(
     }
 }
 
+data class IncomingLocationItem(
+    val url: String,
+    val rawCoords: String
+)
+
 data class IncomingTelegramBatch(
     val goldenTasks: List<TaskItem>,
     val downloadedPhotoPaths: List<String>,
-    val locationUrls: List<String>
+    val locations: List<IncomingLocationItem>
 )
 
 fun sendTelegramMessageSync(botToken: String, chatId: String, text: String, withMenuButton: Boolean = true): Boolean {
@@ -1753,6 +1619,27 @@ fun downloadTelegramPhotoSync(context: Context, botToken: String, fileId: String
     }
 }
 
+fun parseCoordinatesFromText(rawText: String): IncomingLocationItem? {
+    val coordRegex = Regex("""(-?\d{1,3}\.\d{3,})\s*[,;\s]\s*(-?\d{1,3}\.\d{3,})""")
+    val match = coordRegex.find(rawText)
+    if (match != null) {
+        val lat = match.groupValues[1].toDoubleOrNull()
+        val lon = match.groupValues[2].toDoubleOrNull()
+        if (lat != null && lon != null && lat in -90.0..90.0 && lon in -180.0..180.0) {
+            val formatted = String.format(Locale.US, "%.6f, %.6f", lat, lon)
+            return IncomingLocationItem(
+                url = buildYandexMapsUrl(lat, lon),
+                rawCoords = formatted
+            )
+        }
+    }
+    if (rawText.contains("yandex.ru/maps", ignoreCase = true) || rawText.contains("yandex.com/maps", ignoreCase = true)) {
+        val extractedUrl = rawText.split(Regex("""\s+""")).firstOrNull { it.startsWith("http") } ?: rawText
+        return IncomingLocationItem(url = extractedUrl, rawCoords = "Ссылка Яндекс-Карт")
+    }
+    return null
+}
+
 suspend fun pollTelegramUpdates(
     context: Context,
     prefs: SharedPreferences,
@@ -1761,7 +1648,7 @@ suspend fun pollTelegramUpdates(
 ): IncomingTelegramBatch = withContext(Dispatchers.IO) {
     val createdTasks = mutableListOf<TaskItem>()
     val downloadedPhotos = mutableListOf<String>()
-    val locations = mutableListOf<String>()
+    val locations = mutableListOf<IncomingLocationItem>()
     try {
         val lastOffset = prefs.getLong("tg_update_offset", 0L)
         val url = buildTelegramApiUrl(botToken, "getUpdates?offset=$lastOffset&timeout=1")
@@ -1792,16 +1679,19 @@ suspend fun pollTelegramUpdates(
             val incomingChatId = chatObj.optLong("id", 0L).toString()
             if (incomingChatId != allowedChatId.trim()) continue
 
+            // 1. Геопозиция Telegram
             val locObj = msg.optJSONObject("location")
             if (locObj != null) {
                 val lat = locObj.optDouble("latitude", Double.NaN)
                 val lon = locObj.optDouble("longitude", Double.NaN)
                 if (!lat.isNaN() && !lon.isNaN()) {
-                    locations.add(buildYandexMapsUrl(lat, lon))
+                    val formatted = String.format(Locale.US, "%.6f, %.6f", lat, lon)
+                    locations.add(IncomingLocationItem(buildYandexMapsUrl(lat, lon), formatted))
                 }
                 continue
             }
 
+            // 2. Фотоотчёт
             val photoArray = msg.optJSONArray("photo")
             if (photoArray != null && photoArray.length() > 0) {
                 val largestPhoto = photoArray.getJSONObject(photoArray.length() - 1)
@@ -1818,14 +1708,16 @@ suspend fun pollTelegramUpdates(
             val text = msg.optString("text", "").trim()
             if (text.isEmpty()) continue
 
-            if (text.contains("yandex.ru/maps", ignoreCase = true) || text.contains("yandex.com/maps", ignoreCase = true)) {
-                val extractedUrl = text.split("\\s+".toRegex()).firstOrNull { it.startsWith("http") } ?: text
-                locations.add(extractedUrl)
+            // 3. Координаты, скопированные из Яндекс-Карт (например: 59.938678, 30.314474) или ссылка
+            val parsedCoords = parseCoordinatesFromText(text)
+            if (parsedCoords != null) {
+                locations.add(parsedCoords)
                 continue
             }
 
             val step = prefs.getInt("tg_wizard_step", 0)
 
+            // Быстрый ввод Золотой карточки одной строкой: Название | Описание | Сумма | Таймер(или 1-100,3-300)
             if (text.contains("|")) {
                 val parts = text.split("|")
                 if (parts.size >= 3) {
@@ -2047,15 +1939,20 @@ fun getOrGenerateTodayTaskIds(
         return (fresh.ifEmpty { items }).randomOrNull()?.id
     }
 
+    // В группу "Повседневные" добавляем ВСЕ карточки этой группы
     val dailyGroupKey = grouped.keys.firstOrNull { it.equals(DAILY_GROUP_NAME, ignoreCase = true) }
     if (dailyGroupKey != null) {
-        grouped[dailyGroupKey]?.let { pickFromGroup(it) }?.let { selected.add(it) }
+        grouped[dailyGroupKey]?.forEach { selected.add(it.id) }
     }
 
     val otherGroupKeys = grouped.keys.filter { it != dailyGroupKey }.shuffled()
+    var otherPicked = 0
     for (gKey in otherGroupKeys) {
-        if (selected.size >= MAX_DAILY_TASKS) break
-        grouped[gKey]?.let { pickFromGroup(it) }?.let { selected.add(it) }
+        if (otherPicked >= MAX_DAILY_TASKS) break
+        grouped[gKey]?.let { pickFromGroup(it) }?.let {
+            selected.add(it)
+            otherPicked++
+        }
     }
 
     val selectedSet = selected.toSet()
@@ -2140,6 +2037,7 @@ fun saveAllTasks(prefs: SharedPreferences, tasks: List<TaskItem>) {
             put("scheduledTargetAt", task.scheduledTargetAt)
             put("remotePhotoPath", task.remotePhotoPath ?: "")
             put("remoteLocationUrl", task.remoteLocationUrl ?: "")
+            put("remoteCoordinatesText", task.remoteCoordinatesText ?: "")
         }
         array.put(obj)
     }
@@ -2165,6 +2063,7 @@ fun loadOrInitAllTasks(context: Context, prefs: SharedPreferences): List<TaskIte
             val chRew = obj.optInt("chosenRewardRub", -1)
             val photoPath = obj.optString("remotePhotoPath", "")
             val locUrl = obj.optString("remoteLocationUrl", "")
+            val coordsText = obj.optString("remoteCoordinatesText", "")
             list.add(
                 TaskItem(
                     id = obj.getString("id"),
@@ -2183,7 +2082,8 @@ fun loadOrInitAllTasks(context: Context, prefs: SharedPreferences): List<TaskIte
                     isScheduledTimeTask = obj.optBoolean("isScheduledTimeTask", false),
                     scheduledTargetAt = obj.optLong("scheduledTargetAt", 0L),
                     remotePhotoPath = photoPath.ifEmpty { null },
-                    remoteLocationUrl = locUrl.ifEmpty { null }
+                    remoteLocationUrl = locUrl.ifEmpty { null },
+                    remoteCoordinatesText = coordsText.ifEmpty { null }
                 )
             )
         }
