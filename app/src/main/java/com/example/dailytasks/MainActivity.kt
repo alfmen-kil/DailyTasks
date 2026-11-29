@@ -496,18 +496,17 @@ fun supabaseInsertRecord(rawUrl: String, rawKey: String, record: SyncRecord): Bo
     }
 }
 
-fun supabasePatchRecord(rawUrl: String, rawKey: String, recordId: String, updates: JSONObject): Boolean {
+ffun supabasePatchRecord(rawUrl: String, rawKey: String, recordId: String, updates: JSONObject): Boolean {
     return try {
         val baseUrl = supabaseCleanUrl(rawUrl)
         val key = rawKey.trim()
         val encodedId = java.net.URLEncoder.encode(recordId, "UTF-8")
         val url = URL("$baseUrl/rest/v1/sync_items?id=eq.$encodedId")
         val conn = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
+            requestMethod = "PATCH"
             connectTimeout = 10000
             readTimeout = 10000
             doOutput = true
-            setRequestProperty("X-HTTP-Method-Override", "PATCH")
             setRequestProperty("apikey", key)
             setRequestProperty("Authorization", "Bearer $key")
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
@@ -523,6 +522,7 @@ fun supabasePatchRecord(rawUrl: String, rawKey: String, recordId: String, update
         false
     }
 }
+
 
 fun supabaseFetchAllRecords(rawUrl: String, rawKey: String): List<SyncRecord> {
     return try {
