@@ -2113,8 +2113,8 @@ fun parseTimerOptions(raw: String): List<TimerOption> {
         .mapNotNull { token ->
             val parts = token.trim().split("-")
             if (parts.size == 2) {
-                val mins = parts[0].trim().toIntOrNull()
-                val rub = parts[1].trim().toIntOrNull()
+                val mins = parts.getOrElse(0) { "" }.trim().toIntOrNull()
+                val rub = parts.getOrElse(1) { "" }.trim().toIntOrNull()
                 if (mins != null && mins > 0 && rub != null && rub >= 0) {
                     TimerOption(mins, rub)
                 } else null
@@ -2130,9 +2130,9 @@ fun parseTasksFromLines(lines: List<String>, isRemote: Boolean): List<TaskItem> 
         val parts = line.split("|").map { it.trim() }
         if (parts.size < 3) continue
 
-        val group = parts[0].ifEmpty { "Общие" }
-        val title = parts[1].ifEmpty { "Задание ${index + 1}" }
-        val thirdCol = parts[2]
+        val group = parts.getOrElse(0) { "" }.ifEmpty { "Общие" }
+        val title = parts.getOrElse(1) { "" }.ifEmpty { "Задание ${index + 1}" }
+        val thirdCol = parts.getOrElse(2) { "" }
         val fourthCol = parts.getOrNull(3) ?: ""
         val fifthCol = parts.getOrNull(4) ?: ""
 
@@ -2186,6 +2186,7 @@ fun parseTasksFromLines(lines: List<String>, isRemote: Boolean): List<TaskItem> 
     }
     return result
 }
+
 
 fun saveAllTasks(prefs: SharedPreferences, tasks: List<TaskItem>) {
     val arr = JSONArray()
