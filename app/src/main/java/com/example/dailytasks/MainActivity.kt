@@ -957,7 +957,6 @@ fun TaskTrackerApp() {
                                             "Отправить спонсору (${option.minutes} мин.)"
                                         }
                                     )
-                                }
                             }
                         }
                         } else if (task.isChoiceTask) {
