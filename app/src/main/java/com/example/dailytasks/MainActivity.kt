@@ -750,7 +750,10 @@ fun TaskTrackerApp() {
             .putStringSet("skipped_ids", updatedSkipped)
             .apply()
     }
-    LaunchedEffect(Unit) {
+        LaunchedEffect(Unit) {
+        var initializedSync = false
+        var knownRecordIds = emptySet<String>()
+
         while (true) {
             val sbUrl = prefs.getString("sb_url", "") ?: ""
             val sbKey = prefs.getString("sb_key", "") ?: ""
@@ -758,6 +761,26 @@ fun TaskTrackerApp() {
                 val records = withContext(Dispatchers.IO) { supabaseFetchAllRecords(sbUrl, sbKey) }
                 if (records.isNotEmpty() || syncRecords.isNotEmpty()) {
                     syncRecords = records
+                }
+
+                val currentIds = records.map { it.id }.toSet()
+                if (!initializedSync) {
+                    knownRecordIds = currentIds
+                    initializedSync = true
+                } else {
+                    val newRecords = records.filter { it.id !in knownRecordIds }
+                    knownRecordIds = currentIds
+
+                    val myRoleName = if (isSponsorRole) "Спонсор" else "Клиент"
+                    val hasNewIncomingChat = newRecords.any { it.itemType == "chat" && it.title != myRoleName }
+                    val hasNewSponsorEvent = isSponsorRole && newRecords.any {
+                        (it.itemType == "remote_task" && it.status == "active") ||
+                            (it.itemType == "payout" && it.status == "pending")
+                    }
+
+                    if (hasNewIncomingChat || hasNewSponsorEvent) {
+                        playSoundSignal(context, AppSound.TIMER_START)
+                    }
                 }
 
                 if (!isSponsorRole) {
@@ -820,6 +843,7 @@ fun TaskTrackerApp() {
             delay(3000L)
         }
     }
+
     LaunchedEffect(currentDayKey) {
         while (true) {
             val now = System.currentTimeMillis()
