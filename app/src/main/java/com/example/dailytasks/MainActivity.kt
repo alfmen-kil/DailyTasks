@@ -106,6 +106,8 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import androidx.core.content.FileProvider
+import java.io.File
 
 const val DAILY_GROUP_NAME = "Повседневные"
 const val GOLDEN_GROUP_NAME = "Золотая карточка"
@@ -1986,18 +1988,29 @@ fun SponsorTasksScreen(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { _ -> }
 
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
+    var cameraImageUri by remember { mutableStateOf<Uri?>(null) }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            Toast.makeText(context, "Нужно разрешение на доступ к камере", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success: Boolean ->
         val taskId = activeUploadTaskId
-        if (uri != null && taskId != null) {
+        val capturedUri = cameraImageUri
+        if (success && taskId != null && capturedUri != null) {
             val sbUrl = prefs.getString("sb_url", "") ?: ""
             val sbKey = prefs.getString("sb_key", "") ?: ""
             if (sbUrl.isNotBlank() && sbKey.isNotBlank()) {
                 isUploading = true
                 MainScope().launch {
                     val uploadedUrl = withContext(Dispatchers.IO) {
-                        supabaseUploadPhoto(context, sbUrl, sbKey, uri)
+                        supabaseUploadPhoto(context, sbUrl, sbKey, capturedUri)
                     }
                     if (uploadedUrl != null) {
                         val ok = withContext(Dispatchers.IO) {
@@ -2015,12 +2028,14 @@ fun SponsorTasksScreen(
                             Toast.makeText(context, "Ошибка обновления статуса в Supabase", Toast.LENGTH_SHORT).show()
                         }
                     } else {
-                        Toast.makeText(context, "Ошибка загрузки фото в бакет proofs", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Ошибка загрузки фото в облако", Toast.LENGTH_SHORT).show()
                     }
                     isUploading = false
                     activeUploadTaskId = null
                 }
             }
+        } else {
+            activeUploadTaskId = null
         }
     }
 
@@ -2165,14 +2180,22 @@ fun SponsorTasksScreen(
                                             }
                                         }
                                         activeUploadTaskId = rec.id
-                                        photoPickerLauncher.launch("image/*")
+                                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                            return@Button
+                                        }
+                                        val photoFile = File(context.cacheDir, "proof_${System.currentTimeMillis()}.jpg")
+                                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photoFile)
+                                        cameraImageUri = uri
+                                        activeUploadTaskId = rec.id
+                                        cameraLauncher.launch(uri)
                                     },
                                     enabled = !isUploading,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Icon(Icons.Default.Send, contentDescription = null)
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text(if (isUploading && activeUploadTaskId == rec.id) "Загрузка..." else "Выбрать фото для отчёта")
+                                    Text(if (isUploading && activeUploadTaskId == rec.id) "Загрузка..." else "Сделать Фотоотчёт")
                                 }
                             }
                         }
