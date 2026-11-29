@@ -755,6 +755,9 @@ fun TaskTrackerApp() {
     var taskForUndo by remember { mutableStateOf<TaskItem?>(null) }
     var taskForReportReview by remember { mutableStateOf<TaskItem?>(null) }
     var showRewardCelebration by remember { mutableStateOf(false) }
+    var payoutCardExpanded by remember { mutableStateOf(prefs.getBoolean("payout_card_expanded", false)) }
+    var activePayoutSyncId by remember { mutableStateOf(prefs.getString("active_payout_sync_id", "") ?: "") }
+
     var showSupabaseSettings by remember { mutableStateOf(false) }
     var showServiceMenu by remember { mutableStateOf(false) }
         var lastReadChatTime by remember {
@@ -831,11 +834,15 @@ fun TaskTrackerApp() {
 
         todayTaskIds = freshPersonalIds
         todayRemoteTaskIds = freshRemoteIds
+        payoutCardExpanded = false
+        activePayoutSyncId = ""
         prefs.edit()
             .putStringSet("today_tasks_ids_personal", freshPersonalIds)
             .putStringSet("today_tasks_ids_remote", freshRemoteIds)
             .putString("skipped_date", newDateKey)
             .putStringSet("skipped_ids", emptySet())
+            .putBoolean("payout_card_expanded", false)
+            .putString("active_payout_sync_id", "")
             .apply()
         skippedTodayIds = emptySet()
         saveAll(0, cleaned)
