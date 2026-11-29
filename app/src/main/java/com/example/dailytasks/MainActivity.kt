@@ -240,17 +240,21 @@ fun getDeviceGpsCoordinates(context: Context): Pair<String, String>? {
 
 fun openMapUrl(context: Context, mapUrl: String) {
     val cleanUrl = mapUrl.trim()
-    val appSchemeUrl = if (cleanUrl.startsWith("https://yandex.ru")) {
+    val ptMatch = Regex("""pt=(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)""").find(cleanUrl)
+    val lon = ptMatch?.groupValues?.getOrElse(1) { "" }
+    val lat = ptMatch?.groupValues?.getOrElse(2) { "" }
+
+    val yandexAppUri = if (!lon.isNullOrEmpty() && !lat.isNullOrEmpty()) {
+        "yandexmaps://maps.yandex.ru/?whatshere[point]=$lon,$lat&whatshere[zoom]=16"
+    } else if (cleanUrl.startsWith("https://yandex.ru")) {
         cleanUrl.replaceFirst("https://yandex.ru", "yandexmaps://maps.yandex.ru/")
-    } else if (cleanUrl.startsWith("http://yandex.ru")) {
-        cleanUrl.replaceFirst("http://yandex.ru", "yandexmaps://maps.yandex.ru/")
     } else {
         null
     }
 
-    if (appSchemeUrl != null) {
+    if (yandexAppUri != null) {
         try {
-            val appIntent = Intent(Intent.ACTION_VIEW, Uri.parse(appSchemeUrl)).apply {
+            val appIntent = Intent(Intent.ACTION_VIEW, Uri.parse(yandexAppUri)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(appIntent)
@@ -259,14 +263,27 @@ fun openMapUrl(context: Context, mapUrl: String) {
         }
     }
 
+    if (!lon.isNullOrEmpty() && !lat.isNullOrEmpty()) {
+        try {
+            val geoIntent = Intent(Intent.ACTION_VIEW, Uri.parse("geo:$lat,$lon?q=$lat,$lon")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(geoIntent)
+            return
+        } catch (_: Exception) {
+        }
+    }
+
     try {
-        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(cleanUrl)).apply {
+        val webFallback = if (!lon.isNullOrEmpty() && !lat.isNullOrEmpty()) {
+            "https://yandex.ru?whatshere[point]=$lon,$lat&whatshere[zoom]=16"
+        } else {
+            cleanUrl
+        }
+        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(webFallback)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        val chooser = Intent.createChooser(webIntent, "Открыть координаты на карте").apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(chooser)
+        context.startActivity(webIntent)
     } catch (_: Exception) {
         try {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -1316,11 +1333,7 @@ fun TaskTrackerApp() {
                             }
 
                             val priceLabel = when {
-                                task.isChoiceTask && !isDone && !isTimerRunning && !task.hasReportForReview -> {
-                                    val minRub = task.timerOptions.minOf { it.rewardRub }
-                                    val maxRub = task.timerOptions.maxOf { it.rewardRub }
-                                    "$minRub–$maxRub ₽"
-                                }
+                                task.isChoiceTask && !isDone && !isTimerRunning && !task.hasReportForReview -> "По выбору"
                                 else -> "+${task.effectiveReward} ₽"
                             }
 
@@ -2738,44 +2751,34 @@ fun parseTasksFromLines(lines: List<String>, isRemote: Boolean): List<TaskItem> 
         val line = rawLine.trim()
         if (line.isEmpty() || line.startsWith("#")) continue
         val parts = line.split("|").map { it.trim() }
-        if (parts.size < 3) continue
+        if (parts.size < 4) continue
 
         val group = parts.getOrElse(0) { "" }.ifEmpty { "Общие" }
         val title = parts.getOrElse(1) { "" }.ifEmpty { "Задание ${index + 1}" }
-        val thirdCol = parts.getOrElse(2) { "" }
-        val fourthCol = parts.getOrNull(3) ?: ""
+        val description = parts.getOrElse(2) { "" }
+        val fourthCol = parts.getOrElse(3) { "" }
         val fifthCol = parts.getOrNull(4) ?: ""
 
         val isScheduledTime = fifthCol.equals("время", ignoreCase = true)
+        val customMinutes = fifthCol.filter { it.isDigit() }.toIntOrNull()
 
-        val directReward = thirdCol.filter { it.isDigit() }.toIntOrNull()
-        val timersFromThird = parseTimerOptions(thirdCol)
         val timersFromFourth = parseTimerOptions(fourthCol)
+        val directReward = fourthCol.filter { it.isDigit() }.toIntOrNull() ?: 100
 
-        val description: String
         val rewardRub: Int
         val timerOptions: List<TimerOption>
 
-        if (timersFromThird.isNotEmpty()) {
-            timerOptions = timersFromThird
-            rewardRub = timersFromThird.first().rewardRub
-            description = fourthCol
-        } else if (directReward != null) {
-            rewardRub = directReward
-            description = fourthCol
-            timerOptions = if (timersFromFourth.isNotEmpty()) {
-                timersFromFourth
-            } else if (isRemote && !isScheduledTime) {
-                listOf(TimerOption(DEFAULT_REMOTE_MINUTES, directReward))
-            } else {
-                emptyList()
-            }
-        } else {
-            description = thirdCol
+        if (timersFromFourth.isNotEmpty()) {
             timerOptions = timersFromFourth
-            rewardRub = timersFromFourth.firstOrNull()?.rewardRub
-                ?: fourthCol.filter { it.isDigit() }.toIntOrNull()
-                ?: 100
+            rewardRub = timersFromFourth.first().rewardRub
+        } else {
+            rewardRub = directReward
+            timerOptions = when {
+                isScheduledTime -> emptyList()
+                customMinutes != null && customMinutes > 0 -> listOf(TimerOption(customMinutes, directReward))
+                isRemote -> listOf(TimerOption(DEFAULT_REMOTE_MINUTES, directReward))
+                else -> emptyList()
+            }
         }
 
         val prefix = if (isRemote) "rem" else "per"
