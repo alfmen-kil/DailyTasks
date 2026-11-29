@@ -1130,6 +1130,40 @@ fun TaskTrackerApp() {
                                             remoteFilePickerLauncher.launch(arrayOf("text/plain", "*/*"))
                                         }
                                     )
+                                    DropdownMenuItem(
+                                        text = { Text("Сбросить списки по умолчанию") },
+                                        onClick = {
+                                            showServiceMenu = false
+                                            allTasks.forEach { scheduleTaskTimerAlarm(context, it, 0, 0, 0L) }
+                                            prefs.edit()
+                                                .remove("all_tasks_json_v4")
+                                                .remove("today_tasks_date_personal")
+                                                .remove("today_tasks_ids_personal")
+                                                .remove("today_tasks_date_remote")
+                                                .remove("today_tasks_ids_remote")
+                                                .remove("skipped_date")
+                                                .remove("skipped_ids")
+                                                .apply()
+                                            val defaultTasks = loadOrInitAllTasks(context, prefs)
+                                            todayTaskIds = getOrGenerateTodayTaskIds(
+                                                prefs = prefs,
+                                                todayKey = currentDayKey,
+                                                allTasks = defaultTasks,
+                                                isRemote = false,
+                                                forceRefresh = true
+                                            )
+                                            todayRemoteTaskIds = getOrGenerateTodayTaskIds(
+                                                prefs = prefs,
+                                                todayKey = currentDayKey,
+                                                allTasks = defaultTasks,
+                                                isRemote = true,
+                                                forceRefresh = true
+                                            )
+                                            skippedTodayIds = emptySet()
+                                            saveAll(totalBalanceRub, defaultTasks)
+                                            Toast.makeText(context, "Списки сброшены по умолчанию", Toast.LENGTH_SHORT).show()
+                                        }
+                                    )
                                 }
                                 DropdownMenuItem(
                                     text = { Text("Настройки Supabase") },
