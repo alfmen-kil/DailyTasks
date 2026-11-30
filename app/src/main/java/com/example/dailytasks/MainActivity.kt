@@ -108,6 +108,13 @@ import java.util.Locale
 import java.util.UUID
 import androidx.core.content.FileProvider
 import java.io.File
+import androidx.compose.ui.viewinterop.AndroidView
+import org.osmdroid.config.Configuration
+import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.util.GeoPoint
+import org.osmdroid.views.MapView
+import org.osmdroid.views.overlay.Marker
+import org.osmdroid.views.overlay.Polyline
 
 const val DAILY_GROUP_NAME = "Повседневные"
 const val GOLDEN_GROUP_NAME = "Золотая карточка"
@@ -191,6 +198,85 @@ fun buildYandexMapsUrl(lat: Double, lon: Double): String {
     val lonStr = String.format(Locale.US, "%.6f", lon)
     return "https://yandex.ru"
 }
+
+fun parseCoordinatesList(rawCoords: String?, mapUrl: String?): List<Pair<Double, Double>> {
+    val result = mutableListOf<Pair<Double, Double>>()
+
+    // 1. Сначала пробуем распарсить текст координат (поддерживает и одну точку, и трек через ";")
+    if (!rawCoords.isNullOrBlank()) {
+        val pairs = rawCoords.split(";")
+        for (pair in pairs) {
+            val parts = pair.split(",").map { it.trim().toDoubleOrNull() }
+            if (parts.size >= 2 && parts != null && parts != null) {
+                result.add(parts to parts)
+            }
+        }
+    }
+
+    // 2. Если в тексте пусто — пробуем вытащить точку из ссылки
+    if (result.isEmpty() && !mapUrl.isNullOrBlank()) {
+        val ptMatch = Regex("""(?:pt=|ll=|point%5D=|point\]=)(-?\d+\.\d+)\s*(?:,|%2C)\s*(-?\d+\.\d+)""", RegexOption.IGNORE_CASE).find(mapUrl)
+        val lon = ptMatch?.groupValues?.getOrElse(1) { "" }?.toDoubleOrNull()
+        val lat = ptMatch?.groupValues?.getOrElse(2) { "" }?.toDoubleOrNull()
+        if (lat != null && lon != null) {
+            result.add(lat to lon)
+        }
+    }
+
+    return result
+}
+
+@Composable
+fun EmbeddedOsmMap(points: List<Pair<Double, Double>>, modifier: Modifier = Modifier) {
+    AndroidView(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(260.dp)
+            .clip(RoundedCornerShape(12.dp)),
+        factory = { context ->
+            Configuration.getInstance().userAgentValue = context.packageName
+            MapView(context).apply {
+                setTileSource(TileSourceFactory.MAPNIK)
+                setMultiTouchControls(true)
+                controller.setZoom(16.0)
+            }
+        },
+        update = { mapView ->
+            mapView.overlays.clear()
+            val geoPoints = points.map { GeoPoint(it.first, it.second) }
+            if (geoPoints.isNotEmpty()) {
+                mapView.controller.setCenter(geoPoints.last())
+
+                // Если точек несколько (трек) — рисуем маршрут красной линией и ставим старт/финиш
+                if (geoPoints.size > 1) {
+                    val line = Polyline().apply {
+                        setPoints(geoPoints)
+                        outlinePaint.color = android.graphics.Color.RED
+                        outlinePaint.strokeWidth = 8f
+                    }
+                    mapView.overlays.add(line)
+
+                    val startMarker = Marker(mapView).apply {
+                        position = geoPoints.first()
+                        setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                        title = "Старт"
+                    }
+                    mapView.overlays.add(startMarker)
+                }
+
+                // Маркер текущей / конечной точки
+                val endMarker = Marker(mapView).apply {
+                    position = geoPoints.last()
+                    setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                    title = if (geoPoints.size > 1) "Финиш" else "Точка отчёта"
+                }
+                mapView.overlays.add(endMarker)
+            }
+            mapView.invalidate()
+        }
+    )
+}
+
 
 fun parseCoordinatesFromText(rawText: String): Pair<String, String>? {
     val cleaned = rawText.trim()
@@ -1926,29 +2012,27 @@ fun TaskTrackerApp() {
                         Text(task.description, style = MaterialTheme.typography.bodySmall)
                     }
 
-                    if (!locUrl.isNullOrEmpty()) {
-                        Text(
-                            text = "Спонсор прислал координаты:",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        if (!coordsText.isNullOrEmpty()) {
-                            Text(
-                                text = coordsText,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
+                    if (!locUrl.isNullOrBlank() || !coordsText.isNullOrBlank()) {
+                            val mapPoints = remember(coordsText, locUrl) {
+                                parseCoordinatesList(coordsText, locUrl)
+                            }
+                            if (!coordsText.isNullOrBlank()) {
+                                Text(
+                                    text = "Координаты: $coordsText",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (mapPoints.isNotEmpty()) {
+                                EmbeddedOsmMap(points = mapPoints)
+                            } else {
+                                Text(
+                                    text = "Не удалось распознать координаты на карте",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
                         }
-                        Button(
-                            onClick = { openMapUrl(context, locUrl) },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Default.LocationOn, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Открыть на Яндекс-Картах", fontWeight = FontWeight.Bold)
-                        }
-                    }
 
                     if (!photoUrl.isNullOrEmpty()) {
                         var downloadedBitmap by remember(photoUrl) { mutableStateOf<android.graphics.Bitmap?>(null) }
