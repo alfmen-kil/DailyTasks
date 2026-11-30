@@ -242,7 +242,7 @@ fun getDeviceGpsCoordinates(context: Context): Pair<String, String>? {
 
 fun openMapUrl(context: Context, mapUrl: String) {
     val cleanUrl = mapUrl.trim()
-    val ptMatch = Regex("""(?:pt=|point%5D=|point\]=)(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)""").find(cleanUrl)
+    val ptMatch = Regex("""(?:pt=|ll=|point%5D=|point\]=)(-?\d+\.\d+)\s*(?:,|%2C)\s*(-?\d+\.\d+)""", RegexOption.IGNORE_CASE).find(cleanUrl)
     val lon = ptMatch?.groupValues?.getOrElse(1) { "" }
     val lat = ptMatch?.groupValues?.getOrElse(2) { "" }
 
