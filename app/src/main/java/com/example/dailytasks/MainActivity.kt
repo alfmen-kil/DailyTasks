@@ -207,8 +207,10 @@ fun parseCoordinatesList(rawCoords: String?, mapUrl: String?): List<Pair<Double,
         val pairs = rawCoords.split(";")
         for (pair in pairs) {
             val parts = pair.split(",").map { it.trim().toDoubleOrNull() }
-            if (parts.size >= 2 && parts != null && parts != null) {
-                result.add(parts to parts)
+            val lat = parts.getOrNull(0)
+            val lon = parts.getOrNull(1)
+            if (lat != null && lon != null) {
+                result.add(lat to lon)
             }
         }
     }
