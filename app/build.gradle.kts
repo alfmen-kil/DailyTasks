@@ -56,5 +56,5 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.material3:material3")
-    implementation 'org.osmdroid:osmdroid-android:6.1.18'
+    implementation("org.osmdroid:osmdroid-android:6.1.18")
 }
