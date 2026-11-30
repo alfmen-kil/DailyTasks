@@ -246,10 +246,10 @@ fun openMapUrl(context: Context, mapUrl: String, fallbackCoords: String? = null)
     var lon = ptMatch?.groupValues?.getOrElse(1) { "" }
     var lat = ptMatch?.groupValues?.getOrElse(2) { "" }
 
-    // Если в старой ссылке из базы не было координат, пробуем достать их из текста координат (lat, lon)
+    // Достаём координаты из текста "59.938600, 30.314100", если в старой ссылке из базы их нет
     if ((lon.isNullOrEmpty() || lat.isNullOrEmpty()) && !fallbackCoords.isNullOrBlank()) {
         val parts = fallbackCoords.split(",").map { it.trim() }
-        if (parts.size == 2) {
+        if (parts.size >= 2) {
             lat = parts[0]
             lon = parts[1]
         }
@@ -258,14 +258,14 @@ fun openMapUrl(context: Context, mapUrl: String, fallbackCoords: String? = null)
     if (!lon.isNullOrEmpty() && !lat.isNullOrEmpty()) {
         val yandexAppLinks = listOf(
             "yandexmaps://maps.yandex.ru/?pt=$lon,$lat&z=16&l=map",
-            "yandexmaps://?whatshere[point]=$lon,$lat&whatshere[zoom]=16",
+            "https://yandex.ru",
             "geo:$lat,$lon?q=$lat,$lon"
         )
         for (link in yandexAppLinks) {
             try {
                 val appIntent = Intent(Intent.ACTION_VIEW, Uri.parse(link)).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    if (link.startsWith("yandexmaps://")) {
+                    if (!link.startsWith("geo:")) {
                         setPackage("ru.yandex.yandexmaps")
                     }
                 }
@@ -289,14 +289,13 @@ fun openMapUrl(context: Context, mapUrl: String, fallbackCoords: String? = null)
     } catch (_: Exception) {
         try {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText("Координаты", cleanUrl))
+            clipboard.setPrimaryClip(ClipData.newPlainText("Координаты", fallbackCoords ?: cleanUrl))
             Toast.makeText(context, "Ссылка скопирована в буфер обмена", Toast.LENGTH_LONG).show()
         } catch (_: Exception) {
             Toast.makeText(context, "Не удалось открыть карту", Toast.LENGTH_SHORT).show()
         }
     }
 }
-
 
 
 private var activeMediaPlayer: MediaPlayer? = null
