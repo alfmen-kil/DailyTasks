@@ -240,21 +240,34 @@ fun getDeviceGpsCoordinates(context: Context): Pair<String, String>? {
     }
 }
 
-fun openMapUrl(context: Context, mapUrl: String) {
+fun openMapUrl(context: Context, mapUrl: String, fallbackCoords: String? = null) {
     val cleanUrl = mapUrl.trim()
     val ptMatch = Regex("""(?:pt=|ll=|point%5D=|point\]=)(-?\d+\.\d+)\s*(?:,|%2C)\s*(-?\d+\.\d+)""", RegexOption.IGNORE_CASE).find(cleanUrl)
-    val lon = ptMatch?.groupValues?.getOrElse(1) { "" }
-    val lat = ptMatch?.groupValues?.getOrElse(2) { "" }
+    var lon = ptMatch?.groupValues?.getOrElse(1) { "" }
+    var lat = ptMatch?.groupValues?.getOrElse(2) { "" }
+
+    // Если в старой ссылке из базы не было координат, пробуем достать их из текста координат (lat, lon)
+    if ((lon.isNullOrEmpty() || lat.isNullOrEmpty()) && !fallbackCoords.isNullOrBlank()) {
+        val parts = fallbackCoords.split(",").map { it.trim() }
+        if (parts.size == 2) {
+            lat = parts[0]
+            lon = parts[1]
+        }
+    }
 
     if (!lon.isNullOrEmpty() && !lat.isNullOrEmpty()) {
         val yandexAppLinks = listOf(
-            "yandexmaps://maps.yandex.ru/?ll=$lon,$lat&pt=$lon,$lat&z=16&l=map",
-            "yandexmaps://?whatshere[point]=$lon,$lat&whatshere[zoom]=16"
+            "yandexmaps://maps.yandex.ru/?pt=$lon,$lat&z=16&l=map",
+            "yandexmaps://?whatshere[point]=$lon,$lat&whatshere[zoom]=16",
+            "geo:$lat,$lon?q=$lat,$lon"
         )
         for (link in yandexAppLinks) {
             try {
                 val appIntent = Intent(Intent.ACTION_VIEW, Uri.parse(link)).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (link.startsWith("yandexmaps://")) {
+                        setPackage("ru.yandex.yandexmaps")
+                    }
                 }
                 context.startActivity(appIntent)
                 return
