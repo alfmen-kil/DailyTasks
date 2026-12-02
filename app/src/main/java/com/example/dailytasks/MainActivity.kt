@@ -1928,7 +1928,6 @@ fun TaskTrackerApp() {
                                     )
                                     Toast.makeText(context, "Отправка через 10 сек. — успейте переключить роль и погасить экран!", Toast.LENGTH_LONG).show()
                                     MainScope().launch(Dispatchers.IO) {
-                                        delay(10000L)
                                         supabaseInsertRecord(sbUrl, sbKey, rec)
                                     }
                                 } else {
@@ -1970,7 +1969,6 @@ fun TaskTrackerApp() {
                                     )
                                     Toast.makeText(context, "Отправка через 10 сек. — успейте переключить роль и погасить экран!", Toast.LENGTH_LONG).show()
                                     MainScope().launch(Dispatchers.IO) {
-                                        delay(10000L)
                                         supabaseInsertRecord(sbUrl, sbKey, rec)
                                     }
                                 }
@@ -2923,7 +2921,6 @@ fun ChatScreen(
                     messageText = ""
                     Toast.makeText(context, "Сообщение уйдёт через 10 сек. — можно погасить экран!", Toast.LENGTH_LONG).show()
                     MainScope().launch {
-                        delay(10000L)
                         val ok = withContext(Dispatchers.IO) { supabaseInsertRecord(sbUrl, sbKey, newMsg) }
                         isSending = false
                         if (ok) {
