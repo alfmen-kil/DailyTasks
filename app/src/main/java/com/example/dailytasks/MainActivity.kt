@@ -120,9 +120,8 @@ import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.MapTileIndex
 import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase
 
-const val DAILY_GROUP_NAME = "Повседневные"
+const val REPORT_GROUP_NAME = "Отчётные"
 const val GOLDEN_GROUP_NAME = "Золотая карточка"
-const val DAILY_COOLDOWN_MS = 30 * 60 * 1000L
 const val MAX_DAILY_TASKS = 5
 const val DEFAULT_REMOTE_MINUTES = 15
 const val TOLERANCE_MS = 5 * 60 * 1000L
@@ -145,14 +144,15 @@ data class TaskItem(
     val title: String,
     val description: String,
     val rewardRub: Int,
+    val dissatisfiedRewardRub: Int? = null,
     val timerOptions: List<TimerOption> = emptyList(),
     val activeTimerMinutes: Int? = null,
     val chosenRewardRub: Int? = null,
     val timerEndAt: Long = 0L,
     val isCompleted: Boolean = false,
-    val lastCompletedAt: Long = 0L,
     val isGolden: Boolean = false,
     val isRemote: Boolean = false,
+    val isReportCard: Boolean = false,
     val isScheduledTimeTask: Boolean = false,
     val scheduledTargetAt: Long = 0L,
     val remoteSyncId: String? = null,
@@ -160,14 +160,20 @@ data class TaskItem(
     val remoteLocationUrl: String? = null,
     val remoteCoordinatesText: String? = null
 ) {
+    val isSatisfactionTask: Boolean
+        get() = dissatisfiedRewardRub != null
+
     val isChoiceTask: Boolean
         get() = timerOptions.size > 1
+
+    val isSponsorDeliverable: Boolean
+        get() = isRemote || isReportCard
 
     val effectiveReward: Int
         get() = chosenRewardRub ?: timerOptions.firstOrNull()?.rewardRub ?: rewardRub
 
     val hasReportForReview: Boolean
-        get() = isRemote && !isCompleted && (!remotePhotoUrl.isNullOrEmpty() || !remoteLocationUrl.isNullOrEmpty())
+        get() = isSponsorDeliverable && !isCompleted && (!remotePhotoUrl.isNullOrEmpty() || !remoteLocationUrl.isNullOrEmpty())
 
     fun expectsLocation(): Boolean {
         val text = "$group $title $description".lowercase(Locale.getDefault())
@@ -175,7 +181,7 @@ data class TaskItem(
     }
 
     fun isPinnedScheduledActive(): Boolean {
-        return isRemote && isScheduledTimeTask && !isCompleted && (scheduledTargetAt > 0L || hasReportForReview)
+        return isSponsorDeliverable && isScheduledTimeTask && !isCompleted && (scheduledTargetAt > 0L || hasReportForReview)
     }
 }
 
@@ -528,36 +534,26 @@ class TimerAlertReceiver : BroadcastReceiver() {
         val target = allTasks.find { it.id == taskId } ?: return
 
         if (target.timerEndAt > 0L && !target.isCompleted) {
-            val isDaily = target.group.equals(DAILY_GROUP_NAME, ignoreCase = true)
             val baseReward = target.effectiveReward
-            val finalReward = if (target.isRemote) baseReward * 2 else baseReward
+            val finalReward = if (target.isSponsorDeliverable) baseReward * 2 else baseReward
             val currentBalance = prefs.getInt("total_balance_rub", 0)
 
             val updated = allTasks.map {
                 if (it.id == target.id) {
-                    if (isDaily && !it.isRemote) {
-                        it.copy(
-                            timerEndAt = 0L,
-                            activeTimerMinutes = null,
-                            chosenRewardRub = null,
-                            lastCompletedAt = System.currentTimeMillis()
-                        )
-                    } else {
-                        it.copy(
-                            timerEndAt = 0L,
-                            activeTimerMinutes = null,
-                            chosenRewardRub = finalReward,
-                            scheduledTargetAt = 0L,
-                            isCompleted = true
-                        )
-                    }
+                    it.copy(
+                        timerEndAt = 0L,
+                        activeTimerMinutes = null,
+                        chosenRewardRub = finalReward,
+                        scheduledTargetAt = 0L,
+                        isCompleted = true
+                    )
                 } else it
             }
             prefs.edit().putInt("total_balance_rub", currentBalance + finalReward).apply()
             saveAllTasks(prefs, updated)
 
             playSoundSignal(context, AppSound.TIMER_FINISH)
-            val notifTitle = if (target.isRemote) "Спонсор не уложился в срок: ${target.title}" else target.title
+            val notifTitle = if (target.isSponsorDeliverable) "Спонсор не уложился в срок: ${target.title}" else target.title
             showTimerFinishedNotification(context, notifTitle, finalReward)
 
             val syncId = target.remoteSyncId
@@ -961,7 +957,6 @@ fun TaskTrackerApp() {
                     scheduleTaskTimerAlarm(context, task, 0, 0, 0L)
                     task.copy(
                         isCompleted = false,
-                        lastCompletedAt = 0L,
                         timerEndAt = 0L,
                         activeTimerMinutes = null,
                         chosenRewardRub = null,
@@ -1161,9 +1156,8 @@ fun TaskTrackerApp() {
                 val updated = allTasks.map { task ->
                     if (task.timerEndAt > 0L && now >= task.timerEndAt && !task.isCompleted) {
                         hasExpired = true
-                        val isDaily = task.group.equals(DAILY_GROUP_NAME, ignoreCase = true)
                         val baseReward = task.effectiveReward
-                        val finalReward = if (task.isRemote) baseReward * 2 else baseReward
+                        val finalReward = if (task.isSponsorDeliverable) baseReward * 2 else baseReward
                         balanceDelta += finalReward
 
                         val syncId = task.remoteSyncId
@@ -1178,26 +1172,18 @@ fun TaskTrackerApp() {
                             }
                         }
 
-                        if (isDaily && !task.isRemote) {
-                            task.copy(
-                                timerEndAt = 0L,
-                                activeTimerMinutes = null,
-                                chosenRewardRub = null,
-                                lastCompletedAt = now
-                            )
-                        } else {
-                            task.copy(
-                                timerEndAt = 0L,
-                                activeTimerMinutes = null,
-                                chosenRewardRub = finalReward,
-                                scheduledTargetAt = 0L,
-                                isCompleted = true
-                            )
-                        }
+                        task.copy(
+                            timerEndAt = 0L,
+                            activeTimerMinutes = null,
+                            chosenRewardRub = finalReward,
+                            scheduledTargetAt = 0L,
+                            isCompleted = true
+                        )
                     } else {
                         task
                     }
                 }
+
                 if (hasExpired) {
                     playSoundSignal(context, AppSound.TIMER_FINISH)
                     saveAll(totalBalanceRub + balanceDelta, updated)
@@ -1311,12 +1297,6 @@ fun TaskTrackerApp() {
         }
         return
     }
-    val activeDailyPersonalTaskId = allTasks.firstOrNull { task ->
-        !task.isRemote &&
-            task.id in todayTaskIds &&
-            task.group.equals(DAILY_GROUP_NAME, ignoreCase = true) &&
-            (task.timerEndAt > nowMillis || (task.lastCompletedAt > 0L && (nowMillis - task.lastCompletedAt) < DAILY_COOLDOWN_MS))
-    }?.id
 
     val displayedTasks = remember(allTasks, todayTaskIds, todayRemoteTaskIds, selectedTab, skippedTodayIds) {
         if (selectedTab == 0) {
@@ -1338,7 +1318,7 @@ fun TaskTrackerApp() {
                 TopAppBar(
                     title = {
                         Text(
-                            text = if (isSponsorRole) "Режим: Спонсор" else "Баланс: $totalBalanceRub ₽",
+                            text = "Баланс: $totalBalanceRub ₽",
                             fontWeight = FontWeight.Bold,
                             style = MaterialTheme.typography.titleLarge
                         )
@@ -1532,21 +1512,10 @@ fun TaskTrackerApp() {
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         items(displayedTasks, key = { it.id }) { task ->
-                            val isDaily = task.group.equals(DAILY_GROUP_NAME, ignoreCase = true)
                             val isSkipped = task.id in skippedTodayIds
-                            val isBlockedByOtherDaily = !task.isRemote && isDaily &&
-                                activeDailyPersonalTaskId != null && activeDailyPersonalTaskId != task.id
-
                             val remainingTimerMs = (task.timerEndAt - nowMillis).coerceAtLeast(0L)
                             val isTimerRunning = remainingTimerMs > 0L
-
-                            val elapsedCooldownMs = if (isDaily && !task.isRemote && task.lastCompletedAt > 0L) {
-                                nowMillis - task.lastCompletedAt
-                            } else {
-                                Long.MAX_VALUE
-                            }
-                            val onCooldown = isDaily && !task.isRemote && task.lastCompletedAt > 0L && elapsedCooldownMs < DAILY_COOLDOWN_MS
-                            val isDone = if (isDaily && !task.isRemote) onCooldown else task.isCompleted
+                            val isDone = task.isCompleted
 
                             val activeTimerText = when {
                                 task.hasReportForReview -> "Проверить"
@@ -1561,17 +1530,13 @@ fun TaskTrackerApp() {
                                         String.format("%02d:%02d", mins, secs)
                                     }
                                 }
-                                onCooldown -> {
-                                    val remCooldownSec = ((DAILY_COOLDOWN_MS - elapsedCooldownMs) / 1000L).coerceAtLeast(0L)
-                                    val mins = remCooldownSec / 60L
-                                    val secs = remCooldownSec % 60L
-                                    String.format("%02d:%02d", mins, secs)
-                                }
                                 else -> null
                             }
 
                             val priceLabel = when {
-                                task.isChoiceTask && !isDone && !isTimerRunning && !task.hasReportForReview -> "По выбору"
+                                task.hasReportForReview -> "+${task.effectiveReward} ₽"
+                                task.isSatisfactionTask && !isDone -> "${task.rewardRub} / ${task.dissatisfiedRewardRub} ₽"
+                                task.isChoiceTask && !isDone && !isTimerRunning -> "По выбору"
                                 else -> "+${task.effectiveReward} ₽"
                             }
 
@@ -1579,20 +1544,15 @@ fun TaskTrackerApp() {
                                 title = task.title,
                                 priceLabel = priceLabel,
                                 isDone = isDone,
-                                isSkipped = isSkipped || (isBlockedByOtherDaily && !task.hasReportForReview),
+                                isSkipped = isSkipped,
                                 isGolden = task.isGolden,
+                                isReportCard = task.isReportCard,
                                 hasReportForReview = task.hasReportForReview,
                                 isTimerRunning = isTimerRunning || task.isPinnedScheduledActive(),
-                                onCooldown = onCooldown,
                                 timerText = activeTimerText,
                                 onClick = {
                                     when {
                                         task.hasReportForReview -> taskForReportReview = task
-                                        isBlockedByOtherDaily -> {
-                                            Toast.makeText(
-                                                context, "Сначала завершите текущее повседневное задание", Toast.LENGTH_SHORT
-                                            ).show()
-                                        }
                                         !isSkipped -> {
                                             when {
                                                 isDone || isTimerRunning || task.isPinnedScheduledActive() -> taskForUndo = task
@@ -1603,6 +1563,7 @@ fun TaskTrackerApp() {
                                 }
                             )
                         }
+
                     }
 
                     val allActiveTasksForDay = allTasks.filter {
@@ -1610,8 +1571,7 @@ fun TaskTrackerApp() {
                             it.id !in skippedTodayIds
                     }
                     val allTasksDoneForPayout = allActiveTasksForDay.isNotEmpty() && allActiveTasksForDay.all { t ->
-                        val isDailyPersonal = !t.isRemote && t.group.equals(DAILY_GROUP_NAME, ignoreCase = true)
-                        if (isDailyPersonal) t.lastCompletedAt > 0L else t.isCompleted
+                        t.isCompleted
                     }
 
                     if (totalBalanceRub > 0 && allTasksDoneForPayout) {
@@ -1797,7 +1757,6 @@ fun TaskTrackerApp() {
         }
     }
     taskForAction?.let { task ->
-        val isDaily = task.group.equals(DAILY_GROUP_NAME, ignoreCase = true)
         val firstOpt = task.timerOptions.firstOrNull()
 
         var selectedTargetMillis by remember(task.id) {
@@ -1836,11 +1795,7 @@ fun TaskTrackerApp() {
         fun completeTaskImmediately(rewardRub: Int) {
             val updated = allTasks.map {
                 if (it.id == task.id) {
-                    if (isDaily && !it.isRemote) {
-                        it.copy(lastCompletedAt = System.currentTimeMillis())
-                    } else {
-                        it.copy(isCompleted = true, chosenRewardRub = rewardRub)
-                    }
+                    it.copy(isCompleted = true, chosenRewardRub = rewardRub)
                 } else it
             }
             saveAll(totalBalanceRub + rewardRub, updated)
@@ -1859,7 +1814,7 @@ fun TaskTrackerApp() {
                         )
                     }
 
-                    if (task.isRemote) {
+                    if (task.isSponsorDeliverable) {
                         val baseReward = task.effectiveReward
                         val isGeo = task.expectsLocation()
                         val proofHint = if (isGeo) {
@@ -1870,7 +1825,8 @@ fun TaskTrackerApp() {
 
                         if (task.isScheduledTimeTask) {
                             Text(
-                                text = "Награда: +$baseReward ₽ (при просрочке +${baseReward * 2} ₽).\n$proofHint в назначенное время (±5 мин.).",
+                                text = "Награда: +$baseReward ₽ (при просрочке +${baseReward * 2} ₽).
+$proofHint в назначенное время (±5 мин.).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -1906,7 +1862,9 @@ fun TaskTrackerApp() {
                         } else {
                             val mins = firstOpt?.minutes ?: DEFAULT_REMOTE_MINUTES
                             Text(
-                                text = "Время на выполнение: $mins мин.\n$proofHint.\nНаграда: +$baseReward ₽ (при просрочке +${baseReward * 2} ₽).",
+                                text = "Время на выполнение: $mins мин.
+$proofHint.
+Награда: +$baseReward ₽ (при просрочке +${baseReward * 2} ₽).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -1986,7 +1944,38 @@ fun TaskTrackerApp() {
                         ) {
                             Icon(Icons.Default.Send, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Отправить своё желание", fontWeight = FontWeight.Bold)
+                            Text(
+                                text = if (task.isReportCard) "Отправить отчётное задание" else "Отправить своё желание",
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    } else if (task.isSatisfactionTask) {
+                        val happyRub = task.rewardRub
+                        val unhappyRub = task.dissatisfiedRewardRub ?: happyRub
+                        Text(
+                            text = "Оцените выполнение задания:",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Button(
+                            onClick = { completeTaskImmediately(happyRub) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF2E7D32),
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Довольна (+$happyRub ₽)", fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = { completeTaskImmediately(unhappyRub) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFD32F2F),
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Не довольна (+$unhappyRub ₽)", fontWeight = FontWeight.Bold)
                         }
                     } else {
                         if (task.isChoiceTask) {
@@ -2058,6 +2047,7 @@ fun TaskTrackerApp() {
             dismissButton = {}
         )
     }
+
     taskForReportReview?.let { task ->
         val baseReward = task.effectiveReward
         val locUrl = task.remoteLocationUrl
@@ -2193,7 +2183,6 @@ fun TaskTrackerApp() {
         )
     }
     taskForUndo?.let { task ->
-        val isDaily = task.group.equals(DAILY_GROUP_NAME, ignoreCase = true)
         val isTimerRunning = task.timerEndAt > System.currentTimeMillis()
         val rewardToDeduct = task.effectiveReward
         val syncId = task.remoteSyncId
@@ -2211,9 +2200,8 @@ fun TaskTrackerApp() {
                     }
                     val info = when {
                         task.isPinnedScheduledActive() -> "Запланированное задание закреплено до назначенного времени. Отменить его и снять с экрана?"
-                        isTimerRunning && task.isRemote -> "Спонсор ещё выполняет задание. Остановить таймер и вернуть карточку в активные?"
+                        isTimerRunning && task.isSponsorDeliverable -> "Спонсор ещё выполняет отчётное задание. Остановить таймер и вернуть карточку в активные?"
                         isTimerRunning -> "Отсчёт времени ещё идёт. Остановить таймер и вернуть задание в активные?"
-                        isDaily && !task.isRemote -> "Задание на перезарядке (30 мин.). Отменить выполнение и вычесть $rewardToDeduct ₽?"
                         else -> "Задание выполнено. Вернуть его в активные и вычесть $rewardToDeduct ₽?"
                     }
                     Text(info, style = MaterialTheme.typography.bodySmall)
@@ -2249,24 +2237,16 @@ fun TaskTrackerApp() {
                         } else {
                             val updated = allTasks.map {
                                 if (it.id == task.id) {
-                                    if (isDaily && !task.isRemote) {
-                                        it.copy(
-                                            lastCompletedAt = 0L,
-                                            activeTimerMinutes = null,
-                                            chosenRewardRub = null
-                                        )
-                                    } else {
-                                        it.copy(
-                                            isCompleted = false,
-                                            activeTimerMinutes = null,
-                                            chosenRewardRub = null,
-                                            scheduledTargetAt = 0L,
-                                            remoteSyncId = null,
-                                            remotePhotoUrl = null,
-                                            remoteLocationUrl = null,
-                                            remoteCoordinatesText = null
-                                        )
-                                    }
+                                    it.copy(
+                                        isCompleted = false,
+                                        activeTimerMinutes = null,
+                                        chosenRewardRub = null,
+                                        scheduledTargetAt = 0L,
+                                        remoteSyncId = null,
+                                        remotePhotoUrl = null,
+                                        remoteLocationUrl = null,
+                                        remoteCoordinatesText = null
+                                    )
                                 } else it
                             }
                             saveAll(
@@ -2290,6 +2270,7 @@ fun TaskTrackerApp() {
             }
         )
     }
+
 
     if (showSupabaseSettings) {
         SupabaseSettingsDialog(
@@ -3038,9 +3019,9 @@ fun TaskCard(
     isDone: Boolean,
     isSkipped: Boolean = false,
     isGolden: Boolean = false,
+    isReportCard: Boolean = false,
     hasReportForReview: Boolean = false,
     isTimerRunning: Boolean = false,
-    onCooldown: Boolean = false,
     timerText: String? = null,
     onClick: () -> Unit
 ) {
@@ -3049,21 +3030,25 @@ fun TaskCard(
         isGolden && !isDone && !isSkipped -> Color(0xFFFFF8E1)
         isSkipped -> Color(0xFFE0E0E0)
         isTimerRunning -> Color(0xFFFFF3E0)
-        onCooldown -> Color(0xFFE3F2FD)
         isDone -> Color(0xFFE8F5E9)
-        else -> MaterialTheme.colorScheme.surfaceVariant
+        else -> Color(0xFFE1F5FE)
     }
 
-    val contentColor = if (isSkipped) Color(0xFF757575) else MaterialTheme.colorScheme.onSurfaceVariant
+    val contentColor = if (isSkipped) Color(0xFF757575) else Color(0xFF0D2538)
 
     val badgeColor = when {
         hasReportForReview -> Color(0xFFE65100)
         isGolden && !isDone && !isSkipped -> Color(0xFFFFA000)
         isSkipped -> Color(0xFF9E9E9E)
         isTimerRunning -> Color(0xFFEF6C00)
-        onCooldown -> Color(0xFF1565C0)
         isDone -> Color(0xFF2E7D32)
-        else -> MaterialTheme.colorScheme.primary
+        else -> Color(0xFF0277BD)
+    }
+
+    val displayTitle = when {
+        isGolden && !isSkipped -> "✨ $title"
+        isReportCard && !isSkipped -> "📋 $title"
+        else -> title
     }
 
     Card(
@@ -3081,7 +3066,7 @@ fun TaskCard(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = if (isGolden && !isSkipped) "✨ $title" else title,
+                text = displayTitle,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = if (isGolden || hasReportForReview) FontWeight.Bold else FontWeight.Medium,
                 color = contentColor,
@@ -3118,6 +3103,7 @@ fun TaskCard(
         }
     }
 }
+
 fun getOrGenerateTodayTaskIds(
     prefs: SharedPreferences,
     todayKey: String,
@@ -3141,12 +3127,16 @@ fun getOrGenerateTodayTaskIds(
     val goldenIds = scopedTasks.filter { it.isGolden && !it.isCompleted }.map { it.id }.toSet()
     val regularTasks = scopedTasks.filter { !it.isGolden }
 
-    val dailyGroupTasks = regularTasks.filter { it.group.equals(DAILY_GROUP_NAME, ignoreCase = true) }
-    val otherGroupTasks = regularTasks.filter { !it.group.equals(DAILY_GROUP_NAME, ignoreCase = true) }
+    val reportGroupTasks = regularTasks.filter {
+        it.isReportCard || it.group.equals(REPORT_GROUP_NAME, ignoreCase = true)
+    }
+    val otherGroupTasks = regularTasks.filter {
+        !it.isReportCard && !it.group.equals(REPORT_GROUP_NAME, ignoreCase = true)
+    }
 
     val chosenIds = mutableSetOf<String>()
     chosenIds.addAll(goldenIds)
-    chosenIds.addAll(dailyGroupTasks.map { it.id })
+    chosenIds.addAll(reportGroupTasks.map { it.id })
 
     val groupedOther = otherGroupTasks.groupBy { it.group }
     val poolFromOtherGroups = mutableListOf<TaskItem>()
@@ -3197,28 +3187,64 @@ fun parseTasksFromLines(lines: List<String>, isRemote: Boolean): List<TaskItem> 
         val fifthCol = parts.getOrNull(4) ?: ""
 
         val isScheduledTime = fifthCol.equals("время", ignoreCase = true)
+        val isReportTask = !isRemote && (
+            group.equals(REPORT_GROUP_NAME, ignoreCase = true) ||
+            group.equals("Отчетные", ignoreCase = true) ||
+            fifthCol.equals("отчёт", ignoreCase = true) ||
+            fifthCol.equals("отчет", ignoreCase = true) ||
+            fifthCol.equals(REPORT_GROUP_NAME, ignoreCase = true)
+        )
+        val isExplicitTimer = fifthCol.equals("таймер", ignoreCase = true)
         val customMinutes = fifthCol.filter { it.isDigit() }.toIntOrNull()
 
-        val timersFromFourth = parseTimerOptions(fourthCol)
+        // Проверяем пару цифр через дефис в 4-й колонке (например: 300-600)
+        val singleDashParts = if (!fourthCol.contains(",")) {
+            fourthCol.split("-").map { it.trim() }
+        } else {
+            emptyList()
+        }
+        val firstNum = singleDashParts.getOrNull(0)?.toIntOrNull()
+        val secondNum = singleDashParts.getOrNull(1)?.toIntOrNull()
+        val isSatisfactionPair = !isExplicitTimer &&
+            singleDashParts.size == 2 &&
+            firstNum != null && firstNum >= 0 &&
+            secondNum != null && secondNum >= 0
+
+        val timersFromFourth = if (isSatisfactionPair) emptyList() else parseTimerOptions(fourthCol)
         val directReward = fourthCol.filter { it.isDigit() }.toIntOrNull() ?: 100
 
         val rewardRub: Int
+        val dissatisfiedRub: Int?
         val timerOptions: List<TimerOption>
 
-        if (timersFromFourth.isNotEmpty()) {
-            timerOptions = timersFromFourth
-            rewardRub = timersFromFourth.first().rewardRub
-        } else {
-            rewardRub = directReward
-            timerOptions = when {
-                isScheduledTime -> emptyList()
-                customMinutes != null && customMinutes > 0 -> listOf(TimerOption(customMinutes, directReward))
-                isRemote -> listOf(TimerOption(DEFAULT_REMOTE_MINUTES, directReward))
-                else -> emptyList()
+        when {
+            isSatisfactionPair -> {
+                rewardRub = firstNum!!
+                dissatisfiedRub = secondNum!!
+                timerOptions = emptyList()
+            }
+            timersFromFourth.isNotEmpty() -> {
+                timerOptions = timersFromFourth
+                rewardRub = timersFromFourth.first().rewardRub
+                dissatisfiedRub = null
+            }
+            else -> {
+                rewardRub = directReward
+                dissatisfiedRub = null
+                timerOptions = when {
+                    isScheduledTime -> emptyList()
+                    customMinutes != null && customMinutes > 0 -> listOf(TimerOption(customMinutes, directReward))
+                    isRemote || isReportTask -> listOf(TimerOption(DEFAULT_REMOTE_MINUTES, directReward))
+                    else -> emptyList()
+                }
             }
         }
 
-        val prefix = if (isRemote) "rem" else "per"
+        val prefix = when {
+            isRemote -> "rem"
+            isReportTask -> "rep"
+            else -> "per"
+        }
         val stableId = "${prefix}_${group.hashCode()}_${title.hashCode()}_$index"
 
         result.add(
@@ -3228,14 +3254,17 @@ fun parseTasksFromLines(lines: List<String>, isRemote: Boolean): List<TaskItem> 
                 title = title,
                 description = description,
                 rewardRub = rewardRub,
+                dissatisfiedRewardRub = dissatisfiedRub,
                 timerOptions = timerOptions,
                 isRemote = isRemote,
+                isReportCard = isReportTask,
                 isScheduledTimeTask = isScheduledTime
             )
         )
     }
     return result
 }
+
 
 fun saveAllTasks(prefs: SharedPreferences, tasks: List<TaskItem>) {
     val arr = JSONArray()
@@ -3253,14 +3282,15 @@ fun saveAllTasks(prefs: SharedPreferences, tasks: List<TaskItem>) {
             put("title", t.title)
             put("description", t.description)
             put("rewardRub", t.rewardRub)
+            put("dissatisfiedRewardRub", t.dissatisfiedRewardRub ?: JSONObject.NULL)
             put("timerOptions", timersArr)
             put("activeTimerMinutes", t.activeTimerMinutes ?: JSONObject.NULL)
             put("chosenRewardRub", t.chosenRewardRub ?: JSONObject.NULL)
             put("timerEndAt", t.timerEndAt)
             put("isCompleted", t.isCompleted)
-            put("lastCompletedAt", t.lastCompletedAt)
             put("isGolden", t.isGolden)
             put("isRemote", t.isRemote)
+            put("isReportCard", t.isReportCard)
             put("isScheduledTimeTask", t.isScheduledTimeTask)
             put("scheduledTargetAt", t.scheduledTargetAt)
             put("remoteSyncId", t.remoteSyncId ?: JSONObject.NULL)
@@ -3269,11 +3299,12 @@ fun saveAllTasks(prefs: SharedPreferences, tasks: List<TaskItem>) {
             put("remoteCoordinatesText", t.remoteCoordinatesText ?: JSONObject.NULL)
         })
     }
-    prefs.edit().putString("all_tasks_json_v4", arr.toString()).apply()
+    prefs.edit().putString("all_tasks_json_v5", arr.toString()).apply()
 }
 
+
 fun loadOrInitAllTasks(context: Context, prefs: SharedPreferences): List<TaskItem> {
-    val savedJson = prefs.getString("all_tasks_json_v4", null)
+    val savedJson = prefs.getString("all_tasks_json_v5", null)
     if (!savedJson.isNullOrBlank()) {
         try {
             val arr = JSONArray(savedJson)
@@ -3293,14 +3324,15 @@ fun loadOrInitAllTasks(context: Context, prefs: SharedPreferences): List<TaskIte
                         title = obj.optString("title"),
                         description = obj.optString("description", ""),
                         rewardRub = obj.optInt("rewardRub", 0),
+                        dissatisfiedRewardRub = if (obj.isNull("dissatisfiedRewardRub")) null else obj.optInt("dissatisfiedRewardRub"),
                         timerOptions = timers,
                         activeTimerMinutes = if (obj.isNull("activeTimerMinutes")) null else obj.optInt("activeTimerMinutes"),
                         chosenRewardRub = if (obj.isNull("chosenRewardRub")) null else obj.optInt("chosenRewardRub"),
                         timerEndAt = obj.optLong("timerEndAt", 0L),
                         isCompleted = obj.optBoolean("isCompleted", false),
-                        lastCompletedAt = obj.optLong("lastCompletedAt", 0L),
                         isGolden = obj.optBoolean("isGolden", false),
                         isRemote = obj.optBoolean("isRemote", false),
+                        isReportCard = obj.optBoolean("isReportCard", false),
                         isScheduledTimeTask = obj.optBoolean("isScheduledTimeTask", false),
                         scheduledTargetAt = obj.optLong("scheduledTargetAt", 0L),
                         remoteSyncId = if (obj.isNull("remoteSyncId")) null else obj.optString("remoteSyncId"),
@@ -3331,3 +3363,4 @@ fun loadOrInitAllTasks(context: Context, prefs: SharedPreferences): List<TaskIte
     saveAllTasks(prefs, initialList)
     return initialList
 }
+
