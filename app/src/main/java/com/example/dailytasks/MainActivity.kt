@@ -827,6 +827,33 @@ fun supabaseSyncBalance(rawUrl: String, rawKey: String, balanceRub: Int, dayKey:
     }
 }
 
+fun supabaseClearRemoteTasks(rawUrl: String, rawKey: String, keepSyncIds: Set<String> = emptySet()): Boolean {
+    if (rawUrl.isBlank() || rawKey.isBlank()) return false
+    return try {
+        val baseUrl = supabaseCleanUrl(rawUrl)
+        val key = rawKey.trim()
+        val filter = if (keepSyncIds.isNotEmpty()) {
+            val joined = keepSyncIds.joinToString(",")
+            "item_type=eq.remote_task&id=not.in.($joined)"
+        } else {
+            "item_type=eq.remote_task"
+        }
+        val url = URL("$baseUrl/rest/v1/sync_items?$filter")
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "DELETE"
+            connectTimeout = 10000
+            readTimeout = 10000
+            setRequestProperty("apikey", key)
+            setRequestProperty("Authorization", "Bearer $key")
+        }
+        val code = conn.responseCode
+        conn.disconnect()
+        code in 200..299
+    } catch (_: Exception) {
+        false
+    }
+}
+
 
 fun supabaseUploadPhoto(context: Context, rawUrl: String, rawKey: String, imageUri: Uri): String? {
     return try {
@@ -950,10 +977,11 @@ fun TaskTrackerApp() {
         }
     }
 
-    fun performDailyReset(newDateKey: String) {
+        fun performDailyReset(newDateKey: String) {
         currentDayKey = newDateKey
         val keptGoldenIds = mutableSetOf<String>()
         val keptPinnedRemoteIds = mutableSetOf<String>()
+        val keptPinnedSyncIds = mutableSetOf<String>()
         val cleaned = allTasks.mapNotNull { task ->
             when {
                 task.isGolden && !task.isCompleted -> {
@@ -963,6 +991,7 @@ fun TaskTrackerApp() {
                 task.isGolden && task.isCompleted -> null
                 task.isPinnedScheduledActive() -> {
                     keptPinnedRemoteIds.add(task.id)
+                    task.remoteSyncId?.let { keptPinnedSyncIds.add(it) }
                     task
                 }
                 else -> {
@@ -1013,7 +1042,16 @@ fun TaskTrackerApp() {
             .apply()
         skippedTodayIds = emptySet()
         saveAll(0, cleaned)
+
+        val sbUrl = prefs.getString("sb_url", "") ?: ""
+        val sbKey = prefs.getString("sb_key", "") ?: ""
+        if (sbUrl.isNotBlank() && sbKey.isNotBlank()) {
+            MainScope().launch(Dispatchers.IO) {
+                supabaseClearRemoteTasks(sbUrl, sbKey, keptPinnedSyncIds)
+            }
+        }
     }
+
 
     fun skipTaskForToday(taskId: String) {
         val updatedSkipped = skippedTodayIds + taskId
@@ -2421,7 +2459,15 @@ fun SponsorTasksScreen(
         }
     }
 
-    val remoteTasks = records.filter { it.itemType == "remote_task" }.reversed()
+    val remoteTasks = records
+    .filter { it.itemType == "remote_task" }
+    .sortedWith(
+        compareByDescending<SyncRecord> { rec ->
+            val isTimeOver = rec.status == "active" && rec.timerEndAt > 0L && nowMillis >= rec.timerEndAt
+            rec.status == "active" && !isTimeOver
+        }.thenByDescending { it.createdAt }
+    )
+
 
     if (remoteTasks.isEmpty()) {
         Box(modifier = modifier, contentAlignment = Alignment.Center) {
