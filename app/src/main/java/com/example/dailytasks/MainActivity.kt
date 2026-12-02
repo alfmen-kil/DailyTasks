@@ -545,7 +545,9 @@ class TimerAlertReceiver : BroadcastReceiver() {
 
         if (target.timerEndAt > 0L && !target.isCompleted) {
             val baseReward = target.effectiveReward
-            val finalReward = if (target.isSponsorDeliverable) baseReward * 2 else baseReward
+            val penaltyReward = target.dissatisfiedRewardRub ?: (baseReward * 2)
+            val finalReward = if (target.isSponsorDeliverable) penaltyReward else baseReward
+
             val currentBalance = prefs.getInt("total_balance_rub", 0)
 
             val updated = allTasks.map {
@@ -1167,7 +1169,9 @@ fun TaskTrackerApp() {
                     if (task.timerEndAt > 0L && now >= task.timerEndAt && !task.isCompleted) {
                         hasExpired = true
                         val baseReward = task.effectiveReward
-                        val finalReward = if (task.isSponsorDeliverable) baseReward * 2 else baseReward
+                        val penaltyReward = task.dissatisfiedRewardRub ?: (baseReward * 2)
+                        val finalReward = if (task.isSponsorDeliverable) penaltyReward else baseReward
+
                         balanceDelta += finalReward
 
                         val syncId = task.remoteSyncId
@@ -2082,6 +2086,7 @@ fun TaskTrackerApp() {
 
     taskForReportReview?.let { task ->
         val baseReward = task.effectiveReward
+        val rejectReward = task.dissatisfiedRewardRub ?: (baseReward * 2)
         val locUrl = task.remoteLocationUrl
         val coordsText = task.remoteCoordinatesText
         val photoUrl = task.remotePhotoUrl
@@ -2097,26 +2102,26 @@ fun TaskTrackerApp() {
                     }
 
                     if (!locUrl.isNullOrBlank() || !coordsText.isNullOrBlank()) {
-                            val mapPoints = remember(coordsText, locUrl) {
-                                parseCoordinatesList(coordsText, locUrl)
-                            }
-                            if (!coordsText.isNullOrBlank()) {
-                                Text(
-                                    text = "Координаты: $coordsText",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (mapPoints.isNotEmpty()) {
-                                EmbeddedOsmMap(points = mapPoints)
-                            } else {
-                                Text(
-                                    text = "Не удалось распознать координаты на карте",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                            }
+                        val mapPoints = remember(coordsText, locUrl) {
+                            parseCoordinatesList(coordsText, locUrl)
                         }
+                        if (!coordsText.isNullOrBlank()) {
+                            Text(
+                                text = "Координаты: $coordsText",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (mapPoints.isNotEmpty()) {
+                            EmbeddedOsmMap(points = mapPoints)
+                        } else {
+                            Text(
+                                text = "Не удалось распознать координаты на карте",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
 
                     if (!photoUrl.isNullOrEmpty()) {
                         var downloadedBitmap by remember(photoUrl) { mutableStateOf<android.graphics.Bitmap?>(null) }
@@ -2145,7 +2150,7 @@ fun TaskTrackerApp() {
                     }
 
                     Text(
-                        text = "Одобрить (+$baseReward ₽) или отклонить и удвоить награду (+${baseReward * 2} ₽)?",
+                        text = "Одобрить (+$baseReward ₽) или не одобрить (+$rejectReward ₽)?",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
@@ -2182,24 +2187,23 @@ fun TaskTrackerApp() {
             dismissButton = {
                 Button(
                     onClick = {
-                        val doubled = baseReward * 2
                         val updated = allTasks.map {
                             if (it.id == task.id) {
                                 it.copy(
                                     isCompleted = true,
-                                    chosenRewardRub = doubled,
+                                    chosenRewardRub = rejectReward,
                                     scheduledTargetAt = 0L
                                 )
                             } else it
                         }
-                        saveAll(totalBalanceRub + doubled, updated)
+                        saveAll(totalBalanceRub + rejectReward, updated)
                         val sbUrl = prefs.getString("sb_url", "") ?: ""
                         val sbKey = prefs.getString("sb_key", "") ?: ""
                         if (!syncId.isNullOrBlank() && sbUrl.isNotBlank() && sbKey.isNotBlank()) {
                             MainScope().launch(Dispatchers.IO) {
                                 supabasePatchRecord(
                                     sbUrl, sbKey, syncId,
-                                    JSONObject().put("status", "rejected").put("reward_rub", doubled)
+                                    JSONObject().put("status", "rejected").put("reward_rub", rejectReward)
                                 )
                             }
                         }
@@ -2209,7 +2213,7 @@ fun TaskTrackerApp() {
                         containerColor = MaterialTheme.colorScheme.error
                     )
                 ) {
-                    Text("Не одобрить (+${baseReward * 2} ₽)")
+                    Text("Не одобрить (+$rejectReward ₽)")
                 }
             }
         )
