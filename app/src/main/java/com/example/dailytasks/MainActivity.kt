@@ -115,6 +115,8 @@ import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polyline
+import org.osmdroid.tileprovider.tilesource.XYTileSource
+import org.osmdroid.util.BoundingBox
 
 const val DAILY_GROUP_NAME = "Повседневные"
 const val GOLDEN_GROUP_NAME = "Золотая карточка"
@@ -202,7 +204,7 @@ fun buildYandexMapsUrl(lat: Double, lon: Double): String {
 fun parseCoordinatesList(rawCoords: String?, mapUrl: String?): List<Pair<Double, Double>> {
     val result = mutableListOf<Pair<Double, Double>>()
 
-    // 1. Сначала пробуем распарсить текст координат (поддерживает и одну точку, и трек через ";")
+    // 1. Парсим текст координат (поддерживает и одну точку, и трек через ";")
     if (!rawCoords.isNullOrBlank()) {
         val pairs = rawCoords.split(";")
         for (pair in pairs) {
@@ -215,7 +217,7 @@ fun parseCoordinatesList(rawCoords: String?, mapUrl: String?): List<Pair<Double,
         }
     }
 
-    // 2. Если в тексте пусто — пробуем вытащить точку из ссылки
+    // 2. Если в тексте пусто — вытаскиваем точку из ссылки
     if (result.isEmpty() && !mapUrl.isNullOrBlank()) {
         val ptMatch = Regex("""(?:pt=|ll=|point%5D=|point\]=)(-?\d+\.\d+)\s*(?:,|%2C)\s*(-?\d+\.\d+)""", RegexOption.IGNORE_CASE).find(mapUrl)
         val lon = ptMatch?.groupValues?.getOrElse(1) { "" }?.toDoubleOrNull()
@@ -232,71 +234,114 @@ fun parseCoordinatesList(rawCoords: String?, mapUrl: String?): List<Pair<Double,
 fun EmbeddedOsmMap(points: List<Pair<Double, Double>>, modifier: Modifier = Modifier) {
     val context = LocalContext.current
 
-    // Инициализация osmdroid и уникальный User-Agent (без слова example, чтобы сервер тайлов не выдавал 403)
-    androidx.compose.runtime.remember {
+    // Инициализируем изолированный кэш внутри приложения и очищаем старые заблокированные тайлы
+    val tileSource = remember {
         val osmConfig = Configuration.getInstance()
-        osmConfig.load(context, context.getSharedPreferences("osmdroid_prefs", Context.MODE_PRIVATE))
-        osmConfig.userAgentValue = "DailyTasksTracker/1.0 (Android)"
-        val basePath = File(context.cacheDir, "osmdroid").apply { mkdirs() }
+        val basePath = File(context.cacheDir, "osmdroid_carto").apply { mkdirs() }
+        val tileCache = File(basePath, "tiles").apply {
+            if (exists()) deleteRecursively()
+            mkdirs()
+        }
         osmConfig.osmdroidBasePath = basePath
-        osmConfig.osmdroidTileCache = File(basePath, "tiles").apply { mkdirs() }
-        true
+        osmConfig.osmdroidTileCache = tileCache
+        osmConfig.userAgentValue = "DailyTasksApp/1.0"
+
+        org.osmdroid.tileprovider.tilesource.XYTileSource(
+            "CartoVoyager",
+            0,
+            19,
+            256,
+            ".png",
+            arrayOf(
+                "https://a.basemaps.cartocdn.com/rastertiles/voyager/",
+                "https://b.basemaps.cartocdn.com/rastertiles/voyager/",
+                "https://c.basemaps.cartocdn.com/rastertiles/voyager/"
+            ),
+            "© OpenStreetMap contributors, © CARTO"
+        )
     }
 
-    AndroidView(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(260.dp)
-            .clip(RoundedCornerShape(12.dp)),
-        factory = { ctx ->
-            MapView(ctx).apply {
-                setTileSource(TileSourceFactory.MAPNIK)
-                setMultiTouchControls(true)
-                setUseDataConnection(true)
-                controller.setZoom(16.0)
-                onResume()
-            }
-        },
-        update = { mapView ->
-            mapView.onResume()
-            mapView.overlays.clear()
-            val geoPoints = points.map { GeoPoint(it.first, it.second) }
-            if (geoPoints.isNotEmpty()) {
-                mapView.controller.setZoom(16.0)
-                mapView.controller.setCenter(geoPoints.last())
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        AndroidView(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(260.dp)
+                .clip(RoundedCornerShape(12.dp)),
+            factory = { ctx ->
+                MapView(ctx).apply {
+                    setTileSource(tileSource)
+                    setMultiTouchControls(true)
+                    setUseDataConnection(true)
+                    controller.setZoom(16.0)
+                    onResume()
+                }
+            },
+            update = { mapView ->
+                mapView.onResume()
+                mapView.overlays.clear()
+                val geoPoints = points.map { GeoPoint(it.first, it.second) }
+                if (geoPoints.isNotEmpty()) {
+                    if (geoPoints.size > 1) {
+                        val line = Polyline().apply {
+                            setPoints(geoPoints)
+                            outlinePaint.color = android.graphics.Color.RED
+                            outlinePaint.strokeWidth = 8f
+                        }
+                        mapView.overlays.add(line)
 
-                // Если точек несколько (трек) — рисуем маршрут красной линией и ставим старт/финиш
-                if (geoPoints.size > 1) {
-                    val line = Polyline().apply {
-                        setPoints(geoPoints)
-                        outlinePaint.color = android.graphics.Color.RED
-                        outlinePaint.strokeWidth = 8f
+                        val startMarker = Marker(mapView).apply {
+                            position = geoPoints.first()
+                            setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                            title = "Старт"
+                        }
+                        mapView.overlays.add(startMarker)
+
+                        // Масштабируем карту так, чтобы весь трек поместился на экране
+                        mapView.post {
+                            try {
+                                val box = org.osmdroid.util.BoundingBox.fromGeoPoints(geoPoints)
+                                mapView.zoomToBoundingBox(box, true, 60)
+                            } catch (_: Exception) {
+                                mapView.controller.setCenter(geoPoints.last())
+                            }
+                        }
+                    } else {
+                        mapView.controller.setZoom(16.0)
+                        mapView.controller.setCenter(geoPoints.last())
                     }
-                    mapView.overlays.add(line)
 
-                    val startMarker = Marker(mapView).apply {
-                        position = geoPoints.first()
+                    val endMarker = Marker(mapView).apply {
+                        position = geoPoints.last()
                         setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-                        title = "Старт"
+                        title = if (geoPoints.size > 1) "Финиш" else "Точка отчёта"
                     }
-                    mapView.overlays.add(startMarker)
+                    mapView.overlays.add(endMarker)
                 }
-
-                // Маркер текущей / конечной точки
-                val endMarker = Marker(mapView).apply {
-                    position = geoPoints.last()
-                    setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-                    title = if (geoPoints.size > 1) "Финиш" else "Точка отчёта"
-                }
-                mapView.overlays.add(endMarker)
+                mapView.invalidate()
+            },
+            onRelease = { mapView ->
+                mapView.onPause()
+                mapView.onDetach()
             }
-            mapView.invalidate()
-        },
-        onRelease = { mapView ->
-            mapView.onPause()
-            mapView.onDetach()
+        )
+
+        if (points.isNotEmpty()) {
+            val lastPoint = points.last()
+            val yandexUrl = buildYandexMapsUrl(lastPoint.first, lastPoint.second)
+            val fallbackStr = String.format(Locale.US, "%.6f, %.6f", lastPoint.first, lastPoint.second)
+            OutlinedButton(
+                onClick = { openMapUrl(context, yandexUrl, fallbackStr) },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.LocationOn, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(if (points.size > 1) "Открыть финиш в Яндекс.Картах" else "Открыть в Яндекс.Картах")
+            }
         }
-    )
+    }
 }
 
 
@@ -355,7 +400,7 @@ fun openMapUrl(context: Context, mapUrl: String, fallbackCoords: String? = null)
     var lat = ptMatch?.groupValues?.getOrElse(2) { "" }
 
     if ((lon.isNullOrEmpty() || lat.isNullOrEmpty()) && !fallbackCoords.isNullOrBlank()) {
-        val parts = fallbackCoords.split(",").map { it.trim() }
+        val parts = fallbackCoords.split(";").last().split(",").map { it.trim() }
         if (parts.size >= 2) {
             lat = parts[0]
             lon = parts[1]
@@ -403,6 +448,7 @@ fun openMapUrl(context: Context, mapUrl: String, fallbackCoords: String? = null)
         }
     }
 }
+
 
 
 private var activeMediaPlayer: MediaPlayer? = null
