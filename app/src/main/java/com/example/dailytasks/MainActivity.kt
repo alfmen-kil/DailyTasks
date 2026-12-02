@@ -202,7 +202,7 @@ fun buildYandexMapsUrl(lat: Double, lon: Double): String {
 fun parseCoordinatesList(rawCoords: String?, mapUrl: String?): List<Pair<Double, Double>> {
     val result = mutableListOf<Pair<Double, Double>>()
 
-    // 1. Парсим текст координат (поддерживает и одну точку, и трек через ";")
+    // 1. Сначала пробуем распарсить текст координат (поддерживает и одну точку, и трек через ";")
     if (!rawCoords.isNullOrBlank()) {
         val pairs = rawCoords.split(";")
         for (pair in pairs) {
@@ -215,7 +215,7 @@ fun parseCoordinatesList(rawCoords: String?, mapUrl: String?): List<Pair<Double,
         }
     }
 
-    // 2. Если в тексте пусто — вытаскиваем точку из ссылки
+    // 2. Если в тексте пусто — пробуем вытащить точку из ссылки
     if (result.isEmpty() && !mapUrl.isNullOrBlank()) {
         val ptMatch = Regex("""(?:pt=|ll=|point%5D=|point\]=)(-?\d+\.\d+)\s*(?:,|%2C)\s*(-?\d+\.\d+)""", RegexOption.IGNORE_CASE).find(mapUrl)
         val lon = ptMatch?.groupValues?.getOrElse(1) { "" }?.toDoubleOrNull()
@@ -232,11 +232,11 @@ fun parseCoordinatesList(rawCoords: String?, mapUrl: String?): List<Pair<Double,
 fun EmbeddedOsmMap(points: List<Pair<Double, Double>>, modifier: Modifier = Modifier) {
     val context = LocalContext.current
 
-    // Обязательная инициализация конфигурации osmdroid и папок кэша
+    // Инициализация osmdroid и уникальный User-Agent (без слова example, чтобы сервер тайлов не выдавал 403)
     androidx.compose.runtime.remember {
         val osmConfig = Configuration.getInstance()
         osmConfig.load(context, context.getSharedPreferences("osmdroid_prefs", Context.MODE_PRIVATE))
-        osmConfig.userAgentValue = context.packageName
+        osmConfig.userAgentValue = "DailyTasksTracker/1.0 (Android)"
         val basePath = File(context.cacheDir, "osmdroid").apply { mkdirs() }
         osmConfig.osmdroidBasePath = basePath
         osmConfig.osmdroidTileCache = File(basePath, "tiles").apply { mkdirs() }
@@ -254,7 +254,6 @@ fun EmbeddedOsmMap(points: List<Pair<Double, Double>>, modifier: Modifier = Modi
                 setMultiTouchControls(true)
                 setUseDataConnection(true)
                 controller.setZoom(16.0)
-                // Обязательно запускаем цикл отрисовки внутри AlertDialog
                 onResume()
             }
         },
@@ -266,6 +265,7 @@ fun EmbeddedOsmMap(points: List<Pair<Double, Double>>, modifier: Modifier = Modi
                 mapView.controller.setZoom(16.0)
                 mapView.controller.setCenter(geoPoints.last())
 
+                // Если точек несколько (трек) — рисуем маршрут красной линией и ставим старт/финиш
                 if (geoPoints.size > 1) {
                     val line = Polyline().apply {
                         setPoints(geoPoints)
@@ -282,6 +282,7 @@ fun EmbeddedOsmMap(points: List<Pair<Double, Double>>, modifier: Modifier = Modi
                     mapView.overlays.add(startMarker)
                 }
 
+                // Маркер текущей / конечной точки
                 val endMarker = Marker(mapView).apply {
                     position = geoPoints.last()
                     setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
@@ -353,7 +354,6 @@ fun openMapUrl(context: Context, mapUrl: String, fallbackCoords: String? = null)
     var lon = ptMatch?.groupValues?.getOrElse(1) { "" }
     var lat = ptMatch?.groupValues?.getOrElse(2) { "" }
 
-    // Достаём координаты из текста "59.938600, 30.314100", если в старой ссылке из базы их нет
     if ((lon.isNullOrEmpty() || lat.isNullOrEmpty()) && !fallbackCoords.isNullOrBlank()) {
         val parts = fallbackCoords.split(",").map { it.trim() }
         if (parts.size >= 2) {
