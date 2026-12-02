@@ -3224,7 +3224,6 @@ fun parseTasksFromLines(lines: List<String>, isRemote: Boolean): List<TaskItem> 
         val isExplicitTimer = fifthCol.equals("таймер", ignoreCase = true)
         val customMinutes = fifthCol.filter { it.isDigit() }.toIntOrNull()
 
-        // Проверяем, является ли 4-я колонка парой чисел через дефис (например, "300-600")
         val dashTokens = fourthCol.split("-").map { it.trim() }
         val isSingleDashPair = !fourthCol.contains(",") &&
             dashTokens.size == 2 &&
@@ -3236,13 +3235,11 @@ fun parseTasksFromLines(lines: List<String>, isRemote: Boolean): List<TaskItem> 
         val timerOptions: List<TimerOption>
 
         if (isExplicitTimer) {
-            // Если в 5-й колонке явно указано слово "таймер" — парсим 4-ю колонку как варианты таймера
             val parsedTimers = parseTimerOptions(fourthCol)
             timerOptions = parsedTimers
             rewardRub = parsedTimers.firstOrNull()?.rewardRub ?: (fourthCol.filter { it.isDigit() }.toIntOrNull() ?: 100)
             dissatisfiedRewardRub = null
         } else if (isSingleDashPair) {
-            // Пара чисел через дефис (например "300-600")
             rewardRub = dashTokens[0].toInt()
             dissatisfiedRewardRub = dashTokens[1].toInt()
             timerOptions = when {
@@ -3251,7 +3248,6 @@ fun parseTasksFromLines(lines: List<String>, isRemote: Boolean): List<TaskItem> 
                 else -> emptyList()
             }
         } else {
-            // Обычная одиночная сумма
             val directReward = fourthCol.filter { it.isDigit() }.toIntOrNull() ?: 100
             rewardRub = directReward
             dissatisfiedRewardRub = null
@@ -3260,7 +3256,6 @@ fun parseTasksFromLines(lines: List<String>, isRemote: Boolean): List<TaskItem> 
                 customMinutes != null && customMinutes > 0 -> listOf(TimerOption(customMinutes, directReward))
                 else -> emptyList()
             }
-        }
         }
 
         val prefix = if (isRemote) "rem" else "per"
