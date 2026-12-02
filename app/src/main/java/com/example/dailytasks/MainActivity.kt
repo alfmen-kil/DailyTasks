@@ -1377,7 +1377,7 @@ fun TaskTrackerApp() {
                                             showServiceMenu = false
                                             allTasks.forEach { scheduleTaskTimerAlarm(context, it, 0, 0, 0L) }
                                             prefs.edit()
-                                                .remove("all_tasks_json_v4")
+                                                .remove("all_tasks_json_v5")
                                                 .remove("today_tasks_date_personal")
                                                 .remove("today_tasks_ids_personal")
                                                 .remove("today_tasks_date_remote")
@@ -1552,7 +1552,7 @@ fun TaskTrackerApp() {
                                 isDone = isDone,
                                 isSkipped = isSkipped,
                                 isGolden = task.isGolden,
-                                isReportCard = task.isReportCard,
+                                isReportCard = task.isReportTask,
                                 hasReportForReview = task.hasReportForReview,
                                 isTimerRunning = isTimerRunning || task.isPinnedScheduledActive(),
                                 timerText = activeTimerText,
@@ -1820,7 +1820,7 @@ fun TaskTrackerApp() {
                         )
                     }
 
-                    if (task.isReportCard) {
+                    if (task.isReportTask) {
                         val baseReward = task.effectiveReward
                         val isGeo = task.expectsLocation()
                         val proofHint = if (isGeo) {
@@ -3244,6 +3244,7 @@ fun parseTasksFromLines(lines: List<String>, isRemote: Boolean): List<TaskItem> 
                 dissatisfiedRewardRub = dissatisfiedRewardRub,
                 timerOptions = timerOptions,
                 isRemote = isRemote,
+                isReportCard = isReportGroup,
                 isScheduledTimeTask = isScheduledTime
             )
         )
