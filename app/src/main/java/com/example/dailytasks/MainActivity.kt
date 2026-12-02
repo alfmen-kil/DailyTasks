@@ -196,31 +196,31 @@ data class SyncRecord(
 fun buildYandexMapsUrl(lat: Double, lon: Double): String {
     val latStr = String.format(Locale.US, "%.6f", lat)
     val lonStr = String.format(Locale.US, "%.6f", lon)
-    return "https://yandex.ru"
+    return "https://yandex.ru/maps/?pt=$lonStr,$latStr&z=16&l=map"
 }
 
 fun parseCoordinatesList(rawCoords: String?, mapUrl: String?): List<Pair<Double, Double>> {
     val result = mutableListOf<Pair<Double, Double>>()
 
-    // 1. Сначала пробуем распарсить текст координат (поддерживает и одну точку, и трек через ";")
+    // 1. Парсим текст координат (поддерживает и одну точку, и трек через ";")
     if (!rawCoords.isNullOrBlank()) {
         val pairs = rawCoords.split(";")
         for (pair in pairs) {
             val parts = pair.split(",").map { it.trim().toDoubleOrNull() }
             val lat = parts.getOrNull(0)
             val lon = parts.getOrNull(1)
-            if (lat != null && lon != null) {
+            if (lat != null && lon != null && lat in -90.0..90.0 && lon in -180.0..180.0) {
                 result.add(lat to lon)
             }
         }
     }
 
-    // 2. Если в тексте пусто — пробуем вытащить точку из ссылки
+    // 2. Если в тексте пусто — вытаскиваем точку из ссылки
     if (result.isEmpty() && !mapUrl.isNullOrBlank()) {
         val ptMatch = Regex("""(?:pt=|ll=|point%5D=|point\]=)(-?\d+\.\d+)\s*(?:,|%2C)\s*(-?\d+\.\d+)""", RegexOption.IGNORE_CASE).find(mapUrl)
         val lon = ptMatch?.groupValues?.getOrElse(1) { "" }?.toDoubleOrNull()
         val lat = ptMatch?.groupValues?.getOrElse(2) { "" }?.toDoubleOrNull()
-        if (lat != null && lon != null) {
+        if (lat != null && lon != null && lat in -90.0..90.0 && lon in -180.0..180.0) {
             result.add(lat to lon)
         }
     }
@@ -230,26 +230,42 @@ fun parseCoordinatesList(rawCoords: String?, mapUrl: String?): List<Pair<Double,
 
 @Composable
 fun EmbeddedOsmMap(points: List<Pair<Double, Double>>, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+
+    // Обязательная инициализация конфигурации osmdroid и папок кэша
+    androidx.compose.runtime.remember {
+        val osmConfig = Configuration.getInstance()
+        osmConfig.load(context, context.getSharedPreferences("osmdroid_prefs", Context.MODE_PRIVATE))
+        osmConfig.userAgentValue = context.packageName
+        val basePath = File(context.cacheDir, "osmdroid").apply { mkdirs() }
+        osmConfig.osmdroidBasePath = basePath
+        osmConfig.osmdroidTileCache = File(basePath, "tiles").apply { mkdirs() }
+        true
+    }
+
     AndroidView(
         modifier = modifier
             .fillMaxWidth()
             .height(260.dp)
             .clip(RoundedCornerShape(12.dp)),
-        factory = { context ->
-            Configuration.getInstance().userAgentValue = context.packageName
-            MapView(context).apply {
+        factory = { ctx ->
+            MapView(ctx).apply {
                 setTileSource(TileSourceFactory.MAPNIK)
                 setMultiTouchControls(true)
+                setUseDataConnection(true)
                 controller.setZoom(16.0)
+                // Обязательно запускаем цикл отрисовки внутри AlertDialog
+                onResume()
             }
         },
         update = { mapView ->
+            mapView.onResume()
             mapView.overlays.clear()
             val geoPoints = points.map { GeoPoint(it.first, it.second) }
             if (geoPoints.isNotEmpty()) {
+                mapView.controller.setZoom(16.0)
                 mapView.controller.setCenter(geoPoints.last())
 
-                // Если точек несколько (трек) — рисуем маршрут красной линией и ставим старт/финиш
                 if (geoPoints.size > 1) {
                     val line = Polyline().apply {
                         setPoints(geoPoints)
@@ -266,7 +282,6 @@ fun EmbeddedOsmMap(points: List<Pair<Double, Double>>, modifier: Modifier = Modi
                     mapView.overlays.add(startMarker)
                 }
 
-                // Маркер текущей / конечной точки
                 val endMarker = Marker(mapView).apply {
                     position = geoPoints.last()
                     setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
@@ -275,6 +290,10 @@ fun EmbeddedOsmMap(points: List<Pair<Double, Double>>, modifier: Modifier = Modi
                 mapView.overlays.add(endMarker)
             }
             mapView.invalidate()
+        },
+        onRelease = { mapView ->
+            mapView.onPause()
+            mapView.onDetach()
         }
     )
 }
@@ -346,7 +365,7 @@ fun openMapUrl(context: Context, mapUrl: String, fallbackCoords: String? = null)
     if (!lon.isNullOrEmpty() && !lat.isNullOrEmpty()) {
         val yandexAppLinks = listOf(
             "yandexmaps://maps.yandex.ru/?pt=$lon,$lat&z=16&l=map",
-            "https://yandex.ru",
+            "https://yandex.ru/maps/?pt=$lon,$lat&z=16&l=map",
             "geo:$lat,$lon?q=$lat,$lon"
         )
         for (link in yandexAppLinks) {
@@ -366,7 +385,7 @@ fun openMapUrl(context: Context, mapUrl: String, fallbackCoords: String? = null)
 
     try {
         val webFallback = if (!lon.isNullOrEmpty() && !lat.isNullOrEmpty()) {
-            "https://yandex.ru"
+            "https://yandex.ru/maps/?pt=$lon,$lat&z=16&l=map"
         } else {
             cleanUrl
         }
