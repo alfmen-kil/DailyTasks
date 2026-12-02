@@ -75,6 +75,14 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <queries>
+        <package android:name="ru.yandex.yandexmaps" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="geo" />
+        </intent>
+    </queries>
+
     </application>
 
 </manifest>
