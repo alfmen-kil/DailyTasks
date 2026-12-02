@@ -3226,7 +3226,8 @@ fun parseTasksFromLines(lines: List<String>, isRemote: Boolean): List<TaskItem> 
             group.equals("Отчетные", ignoreCase = true)
         val isScheduledTime = fifthCol.equals("время", ignoreCase = true)
         val isExplicitTimer = fifthCol.equals("таймер", ignoreCase = true)
-        val customMinutes = fifthCol.filter { it.isDigit() }.toIntOrNull()
+        val timersFromFifth = parseTimerOptions(fifthCol)
+        val customMinutes = if (timersFromFifth.isEmpty()) fifthCol.filter { it.isDigit() }.toIntOrNull() else null
 
         val dashTokens = fourthCol.split("-").map { it.trim() }
         val isSingleDashPair = !fourthCol.contains(",") &&
@@ -3238,7 +3239,11 @@ fun parseTasksFromLines(lines: List<String>, isRemote: Boolean): List<TaskItem> 
         val dissatisfiedRewardRub: Int?
         val timerOptions: List<TimerOption>
 
-        if (isExplicitTimer) {
+        if (timersFromFifth.isNotEmpty()) {
+            timerOptions = timersFromFifth
+            rewardRub = timersFromFifth.first().rewardRub
+            dissatisfiedRewardRub = null
+        } else if (isExplicitTimer) {
             val parsedTimers = parseTimerOptions(fourthCol)
             timerOptions = parsedTimers
             rewardRub = parsedTimers.firstOrNull()?.rewardRub ?: (fourthCol.filter { it.isDigit() }.toIntOrNull() ?: 100)
@@ -3282,6 +3287,7 @@ fun parseTasksFromLines(lines: List<String>, isRemote: Boolean): List<TaskItem> 
     }
     return result
 }
+
 
 
 
