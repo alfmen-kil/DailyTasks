@@ -117,6 +117,8 @@ import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polyline
 import org.osmdroid.tileprovider.tilesource.XYTileSource
 import org.osmdroid.util.BoundingBox
+import org.osmdroid.util.MapTileIndex
+import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase
 
 const val DAILY_GROUP_NAME = "Повседневные"
 const val GOLDEN_GROUP_NAME = "Золотая карточка"
@@ -219,7 +221,10 @@ fun parseCoordinatesList(rawCoords: String?, mapUrl: String?): List<Pair<Double,
 
     // 2. Если в тексте пусто — вытаскиваем точку из ссылки
     if (result.isEmpty() && !mapUrl.isNullOrBlank()) {
-        val ptMatch = Regex("""(?:pt=|ll=|point%5D=|point\]=)(-?\d+\.\d+)\s*(?:,|%2C)\s*(-?\d+\.\d+)""", RegexOption.IGNORE_CASE).find(mapUrl)
+        val ptMatch = Regex(
+            "(?:pt=|ll=|point%5D=|point\\]=)(-?\\d+\\.\\d+)\\s*(?:,|%2C)\\s*(-?\\d+\\.\\d+)",
+            RegexOption.IGNORE_CASE
+        ).find(mapUrl)
         val lon = ptMatch?.groupValues?.getOrElse(1) { "" }?.toDoubleOrNull()
         val lat = ptMatch?.groupValues?.getOrElse(2) { "" }?.toDoubleOrNull()
         if (lat != null && lon != null && lat in -90.0..90.0 && lon in -180.0..180.0) {
@@ -234,31 +239,38 @@ fun parseCoordinatesList(rawCoords: String?, mapUrl: String?): List<Pair<Double,
 fun EmbeddedOsmMap(points: List<Pair<Double, Double>>, modifier: Modifier = Modifier) {
     val context = LocalContext.current
 
-    // Инициализируем изолированный кэш внутри приложения и очищаем старые заблокированные тайлы
-    val tileSource = remember {
+    // Инициализация osmdroid и очистка старого кэша от заглушек
+    androidx.compose.runtime.remember {
         val osmConfig = Configuration.getInstance()
-        val basePath = File(context.cacheDir, "osmdroid_carto").apply { mkdirs() }
-        val tileCache = File(basePath, "tiles").apply {
-            if (exists()) deleteRecursively()
-            mkdirs()
-        }
+        osmConfig.load(context, context.getSharedPreferences("osmdroid_prefs", Context.MODE_PRIVATE))
+        osmConfig.userAgentValue = "DailyTasksTracker/1.0 (Android)"
+        val basePath = File(context.cacheDir, "osmdroid").apply { mkdirs() }
+        val tileCache = File(basePath, "tiles").apply { mkdirs() }
+        tileCache.deleteRecursively()
+        tileCache.mkdirs()
         osmConfig.osmdroidBasePath = basePath
         osmConfig.osmdroidTileCache = tileCache
-        osmConfig.userAgentValue = "DailyTasksApp/1.0"
+        true
+    }
 
-        org.osmdroid.tileprovider.tilesource.XYTileSource(
-            "CartoVoyager",
+    // Бесплатный сервер Esri World Street Map (не требует API-ключей и не даёт 403)
+    // Внимание: у Esri порядок координат в URL — {z}/{y}/{x} (сначала Y, потом X!)
+    val esriStreetSource = androidx.compose.runtime.remember {
+        object : org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase(
+            "EsriWorldStreetMap",
             0,
             19,
             256,
-            ".png",
-            arrayOf(
-                "https://a.basemaps.cartocdn.com/rastertiles/voyager/",
-                "https://b.basemaps.cartocdn.com/rastertiles/voyager/",
-                "https://c.basemaps.cartocdn.com/rastertiles/voyager/"
-            ),
-            "© OpenStreetMap contributors, © CARTO"
-        )
+            ".jpg",
+            arrayOf("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/")
+        ) {
+            override fun getTileURLString(pMapTileIndex: Long): String {
+                val z = org.osmdroid.util.MapTileIndex.getZoom(pMapTileIndex)
+                val x = org.osmdroid.util.MapTileIndex.getX(pMapTileIndex)
+                val y = org.osmdroid.util.MapTileIndex.getY(pMapTileIndex)
+                return "$baseUrl$z/$y/$x"
+            }
+        }
     }
 
     Column(
@@ -272,7 +284,7 @@ fun EmbeddedOsmMap(points: List<Pair<Double, Double>>, modifier: Modifier = Modi
                 .clip(RoundedCornerShape(12.dp)),
             factory = { ctx ->
                 MapView(ctx).apply {
-                    setTileSource(tileSource)
+                    setTileSource(esriStreetSource)
                     setMultiTouchControls(true)
                     setUseDataConnection(true)
                     controller.setZoom(16.0)
@@ -299,26 +311,28 @@ fun EmbeddedOsmMap(points: List<Pair<Double, Double>>, modifier: Modifier = Modi
                         }
                         mapView.overlays.add(startMarker)
 
-                        // Масштабируем карту так, чтобы весь трек поместился на экране
+                        val endMarker = Marker(mapView).apply {
+                            position = geoPoints.last()
+                            setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                            title = "Финиш"
+                        }
+                        mapView.overlays.add(endMarker)
+
+                        val box = org.osmdroid.util.BoundingBox.fromGeoPoints(geoPoints)
                         mapView.post {
-                            try {
-                                val box = org.osmdroid.util.BoundingBox.fromGeoPoints(geoPoints)
-                                mapView.zoomToBoundingBox(box, true, 60)
-                            } catch (_: Exception) {
-                                mapView.controller.setCenter(geoPoints.last())
-                            }
+                            mapView.zoomToBoundingBox(box, true, 60)
                         }
                     } else {
                         mapView.controller.setZoom(16.0)
-                        mapView.controller.setCenter(geoPoints.last())
-                    }
+                        mapView.controller.setCenter(geoPoints.first())
 
-                    val endMarker = Marker(mapView).apply {
-                        position = geoPoints.last()
-                        setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-                        title = if (geoPoints.size > 1) "Финиш" else "Точка отчёта"
+                        val singleMarker = Marker(mapView).apply {
+                            position = geoPoints.first()
+                            setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                            title = "Точка отчёта"
+                        }
+                        mapView.overlays.add(singleMarker)
                     }
-                    mapView.overlays.add(endMarker)
                 }
                 mapView.invalidate()
             },
@@ -328,44 +342,22 @@ fun EmbeddedOsmMap(points: List<Pair<Double, Double>>, modifier: Modifier = Modi
             }
         )
 
-        if (points.isNotEmpty()) {
-            val lastPoint = points.last()
-            val yandexUrl = buildYandexMapsUrl(lastPoint.first, lastPoint.second)
-            val fallbackStr = String.format(Locale.US, "%.6f, %.6f", lastPoint.first, lastPoint.second)
+        val targetPoint = points.lastOrNull()
+        if (targetPoint != null) {
             OutlinedButton(
-                onClick = { openMapUrl(context, yandexUrl, fallbackStr) },
+                onClick = {
+                    val coordsStr = String.format(Locale.US, "%.6f, %.6f", targetPoint.first, targetPoint.second)
+                    val yandexUrl = buildYandexMapsUrl(targetPoint.first, targetPoint.second)
+                    openMapUrl(context, yandexUrl, coordsStr)
+                },
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Icon(Icons.Default.LocationOn, contentDescription = null)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(if (points.size > 1) "Открыть финиш в Яндекс.Картах" else "Открыть в Яндекс.Картах")
+                Text("Открыть в Яндекс.Картах")
             }
         }
     }
-}
-
-
-fun parseCoordinatesFromText(rawText: String): Pair<String, String>? {
-    val cleaned = rawText.trim()
-    val urlMatch = Regex("""(?:pt=|ll=|whatshere\[point\]=)(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)""").find(cleaned)
-    if (urlMatch != null) {
-        val lon = urlMatch.groupValues.getOrElse(1) { "" }.toDoubleOrNull()
-        val lat = urlMatch.groupValues.getOrElse(2) { "" }.toDoubleOrNull()
-        if (lat != null && lon != null && lat in -90.0..90.0 && lon in -180.0..180.0) {
-            val coordsDisplay = String.format(Locale.US, "%.6f, %.6f", lat, lon)
-            return Pair(coordsDisplay, buildYandexMapsUrl(lat, lon))
-        }
-    }
-    val pairMatch = Regex("""(-?\d{1,2}\.\d{3,})\s*[,;\s]+\s*(-?\d{1,3}\.\d{3,})""").find(cleaned)
-    if (pairMatch != null) {
-        val lat = pairMatch.groupValues.getOrElse(1) { "" }.toDoubleOrNull()
-        val lon = pairMatch.groupValues.getOrElse(2) { "" }.toDoubleOrNull()
-        if (lat != null && lon != null && lat in -90.0..90.0 && lon in -180.0..180.0) {
-            val coordsDisplay = String.format(Locale.US, "%.6f, %.6f", lat, lon)
-            return Pair(coordsDisplay, buildYandexMapsUrl(lat, lon))
-        }
-    }
-    return null
 }
 
 @SuppressLint("MissingPermission")
@@ -395,12 +387,15 @@ fun getDeviceGpsCoordinates(context: Context): Pair<String, String>? {
 
 fun openMapUrl(context: Context, mapUrl: String, fallbackCoords: String? = null) {
     val cleanUrl = mapUrl.trim()
-    val ptMatch = Regex("""(?:pt=|ll=|point%5D=|point\]=)(-?\d+\.\d+)\s*(?:,|%2C)\s*(-?\d+\.\d+)""", RegexOption.IGNORE_CASE).find(cleanUrl)
+    val ptMatch = Regex(
+        "(?:pt=|ll=|point%5D=|point\\]=)(-?\\d+\\.\\d+)\\s*(?:,|%2C)\\s*(-?\\d+\\.\\d+)",
+        RegexOption.IGNORE_CASE
+    ).find(cleanUrl)
     var lon = ptMatch?.groupValues?.getOrElse(1) { "" }
     var lat = ptMatch?.groupValues?.getOrElse(2) { "" }
 
     if ((lon.isNullOrEmpty() || lat.isNullOrEmpty()) && !fallbackCoords.isNullOrBlank()) {
-        val parts = fallbackCoords.split(";").last().split(",").map { it.trim() }
+        val parts = fallbackCoords.split(",").map { it.trim() }
         if (parts.size >= 2) {
             lat = parts[0]
             lon = parts[1]
