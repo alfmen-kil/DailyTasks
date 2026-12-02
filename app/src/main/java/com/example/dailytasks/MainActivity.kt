@@ -1825,10 +1825,9 @@ fun TaskTrackerApp() {
 
                         if (task.isScheduledTimeTask) {
                             Text(
-                                text = "Награда: +$baseReward ₽ (при просрочке +${baseReward * 2} ₽).
-$proofHint в назначенное время (±5 мин.).",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary
+                            text = "Награда: +$baseReward ₽ (при просрочке +${baseReward * 2} ₽).\n$proofHint в назначенное время (±5 мин.).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
                             )
                             OutlinedButton(
                                 onClick = {
@@ -1862,12 +1861,10 @@ $proofHint в назначенное время (±5 мин.).",
                         } else {
                             val mins = firstOpt?.minutes ?: DEFAULT_REMOTE_MINUTES
                             Text(
-                                text = "Время на выполнение: $mins мин.
-$proofHint.
-Награда: +$baseReward ₽ (при просрочке +${baseReward * 2} ₽).",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
+                            text = "Время на выполнение: $mins мин.\n$proofHint.\nНаграда: +$baseReward ₽ (при просрочке +${baseReward * 2} ₽).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                         }
 
                         Button(
