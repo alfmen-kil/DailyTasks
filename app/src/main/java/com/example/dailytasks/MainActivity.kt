@@ -180,6 +180,10 @@ data class TaskItem(
     val hasReportForReview: Boolean
         get() = isReportTask && !isCompleted && (!remotePhotoUrl.isNullOrEmpty() || !remoteLocationUrl.isNullOrEmpty())
 
+    val isWaitingForReport: Boolean
+    get() = isReportTask && !isCompleted && !hasReportForReview && (timerEndAt > 0L || !remoteSyncId.isNullOrBlank())
+
+
     fun expectsLocation(): Boolean {
         val text = "$group $title $description".lowercase(Locale.getDefault())
         return text.contains("геолокац") || text.contains("геопозиц") || text.contains("координат")
@@ -1523,7 +1527,7 @@ fun TaskTrackerApp() {
                             val isTimerRunning = remainingTimerMs > 0L
                             val isDone = task.isCompleted
 
-                            val activeTimerText = when {
+                                val activeTimerText = when {
                                 task.hasReportForReview -> "Проверить"
                                 isTimerRunning -> {
                                     val totalSec = remainingTimerMs / 1000L
@@ -1536,8 +1540,10 @@ fun TaskTrackerApp() {
                                         String.format("%02d:%02d", mins, secs)
                                     }
                                 }
+                                task.isWaitingForReport -> "Ожидает"
                                 else -> null
                             }
+
 
                             val priceLabel = when {
                                 task.hasReportForReview -> "+${task.effectiveReward} ₽"
@@ -1554,14 +1560,14 @@ fun TaskTrackerApp() {
                                 isGolden = task.isGolden,
                                 isReportCard = task.isReportTask,
                                 hasReportForReview = task.hasReportForReview,
-                                isTimerRunning = isTimerRunning || task.isPinnedScheduledActive(),
+                                isTimerRunning = isTimerRunning || task.isWaitingForReport,
                                 timerText = activeTimerText,
                                 onClick = {
                                     when {
                                         task.hasReportForReview -> taskForReportReview = task
                                         !isSkipped -> {
                                             when {
-                                                isDone || isTimerRunning || task.isPinnedScheduledActive() -> taskForUndo = task
+                                                isDone || isTimerRunning || task.isWaitingForReport -> taskForUndo = task
                                                 else -> taskForAction = task
                                             }
                                         }
@@ -1822,6 +1828,7 @@ fun TaskTrackerApp() {
 
                     if (task.isReportTask) {
                         val baseReward = task.effectiveReward
+                        val penaltyReward = task.dissatisfiedRewardRub ?: (baseReward * 2)
                         val isGeo = task.expectsLocation()
                         val proofHint = if (isGeo) {
                             "Ожидаются координаты GPS / Яндекс-Карт"
@@ -1831,7 +1838,7 @@ fun TaskTrackerApp() {
 
                         if (task.isScheduledTimeTask) {
                             Text(
-                                text = "Награда: +$baseReward ₽ (при просрочке +${baseReward * 2} ₽).\n$proofHint в назначенное время (±5 мин.).",
+                                text = "Награда: +$baseReward ₽ (при нарушении +$penaltyReward ₽).\n$proofHint в назначенное время (±5 мин.).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -1864,10 +1871,16 @@ fun TaskTrackerApp() {
                             ) {
                                 Text("Дата и время: $formattedTargetDateTime")
                             }
-                        } else {
-                            val mins = firstOpt?.minutes ?: DEFAULT_REMOTE_MINUTES
+                        } else if (firstOpt != null) {
+                            val mins = firstOpt.minutes
                             Text(
-                                text = "Время на выполнение: $mins мин.\n$proofHint.\nНаграда: +$baseReward ₽ (при просрочке +${baseReward * 2} ₽).",
+                                text = "Время на выполнение: $mins мин.\n$proofHint.\nНаграда: +$baseReward ₽ (при просрочке +$penaltyReward ₽).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else {
+                            Text(
+                                text = "Без ограничения по времени.\n$proofHint.\nНаграда: +$baseReward ₽ (при отклонении +$penaltyReward ₽).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -1915,9 +1928,24 @@ fun TaskTrackerApp() {
                                         supabaseInsertRecord(sbUrl, sbKey, rec)
                                     }
                                 } else {
-                                    val mins = firstOpt?.minutes ?: DEFAULT_REMOTE_MINUTES
-                                    val endMillis = System.currentTimeMillis() + mins * 60 * 1000L
-                                    launchTaskWithTimer(mins, reward, customEndMillis = endMillis, syncId = newSyncId)
+                                    val mins = firstOpt?.minutes ?: 0
+                                    val endMillis = if (mins > 0) System.currentTimeMillis() + mins * 60 * 1000L else 0L
+                                    if (endMillis > 0L) {
+                                        launchTaskWithTimer(mins, reward, customEndMillis = endMillis, syncId = newSyncId)
+                                    } else {
+                                        val updated = allTasks.map {
+                                            if (it.id == task.id) {
+                                                it.copy(
+                                                    chosenRewardRub = reward,
+                                                    timerEndAt = 0L,
+                                                    remoteSyncId = newSyncId
+                                                )
+                                            } else it
+                                        }
+                                        playSoundSignal(context, AppSound.TIMER_START)
+                                        saveAll(totalBalanceRub, updated)
+                                        taskForAction = null
+                                    }
                                     val rec = SyncRecord(
                                         id = newSyncId,
                                         itemType = "remote_task",
@@ -3214,10 +3242,14 @@ fun parseTasksFromLines(lines: List<String>, isRemote: Boolean): List<TaskItem> 
             rewardRub = parsedTimers.firstOrNull()?.rewardRub ?: (fourthCol.filter { it.isDigit() }.toIntOrNull() ?: 100)
             dissatisfiedRewardRub = null
         } else if (isSingleDashPair) {
-            // Пара чисел через дефис (например "300-600") -> две кнопки оценки ("Довольна/Не довольна" или "Выполнено/Не выполнено")
+            // Пара чисел через дефис (например "300-600")
             rewardRub = dashTokens[0].toInt()
             dissatisfiedRewardRub = dashTokens[1].toInt()
-            timerOptions = emptyList()
+            timerOptions = when {
+                isScheduledTime -> emptyList()
+                customMinutes != null && customMinutes > 0 -> listOf(TimerOption(customMinutes, rewardRub))
+                else -> emptyList()
+            }
         } else {
             // Обычная одиночная сумма
             val directReward = fourthCol.filter { it.isDigit() }.toIntOrNull() ?: 100
@@ -3226,9 +3258,9 @@ fun parseTasksFromLines(lines: List<String>, isRemote: Boolean): List<TaskItem> 
             timerOptions = when {
                 isScheduledTime -> emptyList()
                 customMinutes != null && customMinutes > 0 -> listOf(TimerOption(customMinutes, directReward))
-                isReportGroup -> listOf(TimerOption(DEFAULT_REMOTE_MINUTES, directReward))
                 else -> emptyList()
             }
+        }
         }
 
         val prefix = if (isRemote) "rem" else "per"
