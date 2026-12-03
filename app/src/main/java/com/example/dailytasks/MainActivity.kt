@@ -126,11 +126,13 @@ const val MAX_DAILY_TASKS = 5
 const val DEFAULT_REMOTE_MINUTES = 15
 const val TOLERANCE_MS = 5 * 60 * 1000L
 const val TIMER_CHANNEL_ID = "daily_tasks_timer_channel_v3"
+const val CHAT_CHANNEL_ID = "daily_tasks_chat_channel_v1"
 
 enum class AppSound(val rawResName: String) {
     TIMER_START("timer_start"),
     TIMER_FINISH("timer_finish"),
-    GET_MONEY("get_money")
+    GET_MONEY("get_money"),
+    CHAT_MESSAGE("chat_message")
 }
 
 data class TimerOption(
@@ -490,25 +492,41 @@ fun playSoundSignal(context: Context, sound: AppSound) {
 fun ensureTimerNotificationChannel(context: Context) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+
         if (manager.getNotificationChannel(TIMER_CHANNEL_ID) == null) {
-            val audioAttrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build()
-            val channel = NotificationChannel(
+            val timerChannel = NotificationChannel(
                 TIMER_CHANNEL_ID,
-                "Таймер заданий",
+                "Таймер и задания",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Уведомления о завершении таймера задания"
+                description = "Уведомления о заданиях и таймерах"
                 enableVibration(true)
                 val customUri = Uri.parse("android.resource://${context.packageName}/raw/${AppSound.TIMER_FINISH.rawResName}")
                 setSound(customUri, audioAttrs)
             }
-            manager.createNotificationChannel(channel)
+            manager.createNotificationChannel(timerChannel)
+        }
+
+        if (manager.getNotificationChannel(CHAT_CHANNEL_ID) == null) {
+            val chatChannel = NotificationChannel(
+                CHAT_CHANNEL_ID,
+                "Сообщения в чате",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Уведомления о новых сообщениях в чате"
+                enableVibration(true)
+                val chatUri = Uri.parse("android.resource://${context.packageName}/raw/${AppSound.CHAT_MESSAGE.rawResName}")
+                setSound(chatUri, audioAttrs)
+            }
+            manager.createNotificationChannel(chatChannel)
         }
     }
 }
+
 
 fun showTimerFinishedNotification(context: Context, title: String, rewardRub: Int) {
     ensureTimerNotificationChannel(context)
@@ -998,7 +1016,6 @@ class SyncForegroundService : android.app.Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Если приложение смахнули из недавних — перезапускаем службу через 3 секунды
         val restartIntent = Intent(applicationContext, SyncForegroundService::class.java)
         val pendingIntent = PendingIntent.getService(
             applicationContext,
@@ -1095,7 +1112,10 @@ class SyncForegroundService : android.app.Service() {
                                 }
 
                                 if (hasNewIncomingChat || hasNewSponsorEvent || hasNewClientEvent) {
-                                    playSoundSignal(this@SyncForegroundService, AppSound.TIMER_FINISH)
+                                    val soundToPlay = if (hasNewIncomingChat) AppSound.CHAT_MESSAGE else AppSound.TIMER_FINISH
+                                    val channelToUse = if (hasNewIncomingChat) CHAT_CHANNEL_ID else TIMER_CHANNEL_ID
+
+                                    playSoundSignal(this@SyncForegroundService, soundToPlay)
                                     val pushTitle = when {
                                         hasNewIncomingChat -> "Новое сообщение в чате"
                                         isSponsor -> "Новое задание от Клиента"
@@ -1112,8 +1132,8 @@ class SyncForegroundService : android.app.Service() {
                                         openIntent,
                                         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                                     )
-                                    val customUri = Uri.parse("android.resource://${packageName}/raw/${AppSound.TIMER_FINISH.rawResName}")
-                                    val notification = NotificationCompat.Builder(this@SyncForegroundService, TIMER_CHANNEL_ID)
+                                    val customUri = Uri.parse("android.resource://${packageName}/raw/${soundToPlay.rawResName}")
+                                    val notification = NotificationCompat.Builder(this@SyncForegroundService, channelToUse)
                                         .setSmallIcon(android.R.drawable.ic_dialog_info)
                                         .setContentTitle(pushTitle)
                                         .setContentText(pushBody)
@@ -1383,7 +1403,10 @@ fun TaskTrackerApp() {
                     }
 
                     if (hasNewIncomingChat || hasNewSponsorEvent) {
-                        playSoundSignal(context, AppSound.TIMER_FINISH)
+                        val soundToPlay = if (hasNewIncomingChat) AppSound.CHAT_MESSAGE else AppSound.TIMER_FINISH
+                        val channelToUse = if (hasNewIncomingChat) CHAT_CHANNEL_ID else TIMER_CHANNEL_ID
+
+                        playSoundSignal(context, soundToPlay)
                         val pushTitle = if (hasNewIncomingChat) "Новое сообщение в чате" else "Новое задание от Клиента"
                         val pushBody = newRecords.lastOrNull()?.title ?: "Откройте приложение для проверки"
                         ensureTimerNotificationChannel(context)
@@ -1396,8 +1419,8 @@ fun TaskTrackerApp() {
                             openIntent,
                             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                         )
-                        val customUri = Uri.parse("android.resource://${context.packageName}/raw/${AppSound.TIMER_FINISH.rawResName}")
-                        val notification = NotificationCompat.Builder(context, TIMER_CHANNEL_ID)
+                        val customUri = Uri.parse("android.resource://${context.packageName}/raw/${soundToPlay.rawResName}")
+                        val notification = NotificationCompat.Builder(context, channelToUse)
                             .setSmallIcon(android.R.drawable.ic_dialog_info)
                             .setContentTitle(pushTitle)
                             .setContentText(pushBody)
