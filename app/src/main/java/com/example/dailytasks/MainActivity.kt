@@ -993,7 +993,7 @@ class SyncForegroundService : android.app.Service() {
         val prefs = getSharedPreferences("daily_tasks_prefs", Context.MODE_PRIVATE)
         serviceJob = serviceScope.launch {
             var heartbeatCounter = 0
-            while (kotlinx.coroutines.isActive) {
+            while (true) {
                 val sbUrl = prefs.getString("sb_url", "") ?: ""
                 val sbKey = prefs.getString("sb_key", "") ?: ""
                 val isSponsor = prefs.getBoolean("is_sponsor_role", false)
