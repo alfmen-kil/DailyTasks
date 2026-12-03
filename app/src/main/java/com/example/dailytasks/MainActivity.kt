@@ -832,6 +832,40 @@ fun getBatteryLevelPercent(context: Context): Int {
     return bm?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)?.coerceIn(0, 100) ?: 100
 }
 
+fun supabaseSyncChatRead(rawUrl: String, rawKey: String, isSponsor: Boolean, readTimestamp: Long) {
+    if (rawUrl.isBlank() || rawKey.isBlank() || readTimestamp <= 0L) return
+    val docId = if (isSponsor) "chat_read_sponsor" else "chat_read_client"
+    val roleTitle = if (isSponsor) "Спонсор" else "Клиент"
+    val updates = JSONObject()
+        .put("title", roleTitle)
+        .put("created_at", readTimestamp)
+    val patched = supabasePatchRecord(rawUrl, rawKey, docId, updates)
+    if (!patched) {
+        supabaseInsertRecord(
+            rawUrl,
+            rawKey,
+            SyncRecord(
+                id = docId,
+                itemType = "chat_read",
+                title = roleTitle,
+                description = "Время прочтения чата",
+                rewardRub = 0,
+                timerOptions = "",
+                expectsLocation = false,
+                isScheduled = false,
+                scheduledTargetAt = 0L,
+                timerEndAt = 0L,
+                status = "read",
+                photoUrl = "",
+                locationUrl = "",
+                coordinatesText = "",
+                payoutDetails = "",
+                createdAt = readTimestamp
+            )
+        )
+    }
+}
+
 fun supabaseSyncPresence(rawUrl: String, rawKey: String, isSponsor: Boolean, batteryPercent: Int) {
     if (rawUrl.isBlank() || rawKey.isBlank()) return
     val docId = if (isSponsor) "presence_sponsor" else "presence_client"
@@ -936,15 +970,49 @@ class SyncForegroundService : android.app.Service() {
         kotlinx.coroutines.SupervisorJob() + Dispatchers.IO
     )
     private var serviceJob: kotlinx.coroutines.Job? = null
+    private var wakeLock: android.os.PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): android.os.IBinder? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+        wakeLock = pm.newWakeLock(
+            android.os.PowerManager.PARTIAL_WAKE_LOCK,
+            "DailyTasks::SyncWakeLock"
+        ).apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForegroundNotification()
+        if (wakeLock?.isHeld != true) {
+            wakeLock?.acquire()
+        }
         if (serviceJob?.isActive != true) {
             startPollingLoop()
         }
         return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Если приложение смахнули из недавних — перезапускаем службу через 3 секунды
+        val restartIntent = Intent(applicationContext, SyncForegroundService::class.java)
+        val pendingIntent = PendingIntent.getService(
+            applicationContext,
+            1002,
+            restartIntent,
+            PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        alarmManager.setAndAllowWhileIdle(
+            AlarmManager.RTC_WAKEUP,
+            System.currentTimeMillis() + 3000L,
+            pendingIntent
+        )
+        super.onTaskRemoved(rootIntent)
     }
 
     private fun startForegroundNotification() {
@@ -999,7 +1067,7 @@ class SyncForegroundService : android.app.Service() {
                 val isSponsor = prefs.getBoolean("is_sponsor_role", false)
 
                 if (sbUrl.isNotBlank() && sbKey.isNotBlank()) {
-                    if (heartbeatCounter % 3 == 0) {
+                    if (heartbeatCounter % 2 == 0) {
                         val myBattery = getBatteryLevelPercent(this@SyncForegroundService)
                         supabaseSyncPresence(sbUrl, sbKey, isSponsor, myBattery)
                     }
@@ -1061,13 +1129,16 @@ class SyncForegroundService : android.app.Service() {
                         }
                     }
                 }
-                delay(5000L)
+                delay(10000L)
             }
         }
     }
 
     override fun onDestroy() {
         serviceJob?.cancel()
+        if (wakeLock?.isHeld == true) {
+            wakeLock?.release()
+        }
         super.onDestroy()
     }
 }
@@ -1705,9 +1776,19 @@ fun TaskTrackerApp() {
                 LaunchedEffect(selectedTab, isSponsorRole, latestIncomingChatTime) {
                     val prefKey = if (isSponsorRole) "last_read_chat_sponsor" else "last_read_chat_client"
                     val savedRead = prefs.getLong(prefKey, 0L)
-                    if (selectedTab == 2 && latestIncomingChatTime > savedRead) {
-                        lastReadChatTime = latestIncomingChatTime
-                        prefs.edit().putLong(prefKey, latestIncomingChatTime).apply()
+                    if (selectedTab == 2) {
+                        val effectiveRead = maxOf(latestIncomingChatTime, System.currentTimeMillis())
+                        if (latestIncomingChatTime > savedRead) {
+                            lastReadChatTime = latestIncomingChatTime
+                            prefs.edit().putLong(prefKey, latestIncomingChatTime).apply()
+                        }
+                        val sbUrl = prefs.getString("sb_url", "") ?: ""
+                        val sbKey = prefs.getString("sb_key", "") ?: ""
+                        if (sbUrl.isNotBlank() && sbKey.isNotBlank()) {
+                            withContext(Dispatchers.IO) {
+                                supabaseSyncChatRead(sbUrl, sbKey, isSponsorRole, effectiveRead)
+                            }
+                        }
                     } else if (savedRead != lastReadChatTime) {
                         lastReadChatTime = savedRead
                     }
@@ -3100,9 +3181,20 @@ fun ChatScreen(
 
     val chatMessages = records.filter { it.itemType == "chat" }
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+
+    val partnerReadDocId = if (senderName == "Спонсор") "chat_read_client" else "chat_read_sponsor"
+    val partnerLastReadAt = records.firstOrNull { it.id == partnerReadDocId }?.createdAt ?: 0L
+
+    LaunchedEffect(chatMessages.size) {
+        if (chatMessages.isNotEmpty()) {
+            listState.scrollToItem(chatMessages.lastIndex)
+        }
+    }
 
     Column(modifier = modifier) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
@@ -3120,6 +3212,8 @@ fun ChatScreen(
             }
             items(chatMessages, key = { it.id }) { msg ->
                 val isMine = msg.title == senderName
+                val isReadByPartner = isMine && partnerLastReadAt >= msg.createdAt
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start
@@ -3133,7 +3227,8 @@ fun ChatScreen(
                         Column(modifier = Modifier.padding(12.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
                                     text = msg.title,
@@ -3141,11 +3236,24 @@ fun ChatScreen(
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.primary
                                 )
-                                Text(
-                                    text = timeFmt.format(Date(msg.createdAt)),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = timeFmt.format(Date(msg.createdAt)),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (isMine) {
+                                        Text(
+                                            text = if (isReadByPartner) "✓✓" else "✓",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isReadByPartner) Color(0xFF0288D1) else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
                             }
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(text = msg.description, style = MaterialTheme.typography.bodyMedium)
@@ -3199,7 +3307,6 @@ fun ChatScreen(
                     )
                     isSending = true
                     messageText = ""
-                    Toast.makeText(context, "Сообщение уйдёт через 10 сек. — можно погасить экран!", Toast.LENGTH_LONG).show()
                     MainScope().launch {
                         val ok = withContext(Dispatchers.IO) { supabaseInsertRecord(sbUrl, sbKey, newMsg) }
                         isSending = false
