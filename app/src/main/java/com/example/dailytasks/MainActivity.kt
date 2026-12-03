@@ -827,6 +827,48 @@ fun supabaseSyncBalance(rawUrl: String, rawKey: String, balanceRub: Int, dayKey:
     }
 }
 
+fun getBatteryLevelPercent(context: Context): Int {
+    val bm = context.getSystemService(Context.BATTERY_SERVICE) as? android.os.BatteryManager
+    return bm?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)?.coerceIn(0, 100) ?: 100
+}
+
+fun supabaseSyncPresence(rawUrl: String, rawKey: String, isSponsor: Boolean, batteryPercent: Int) {
+    if (rawUrl.isBlank() || rawKey.isBlank()) return
+    val docId = if (isSponsor) "presence_sponsor" else "presence_client"
+    val roleTitle = if (isSponsor) "Спонсор" else "Клиент"
+    val now = System.currentTimeMillis()
+    val updates = JSONObject()
+        .put("reward_rub", batteryPercent)
+        .put("title", roleTitle)
+        .put("created_at", now)
+    val patched = supabasePatchRecord(rawUrl, rawKey, docId, updates)
+    if (!patched) {
+        supabaseInsertRecord(
+            rawUrl,
+            rawKey,
+            SyncRecord(
+                id = docId,
+                itemType = "presence",
+                title = roleTitle,
+                description = "Статус устройства",
+                rewardRub = batteryPercent,
+                timerOptions = "",
+                expectsLocation = false,
+                isScheduled = false,
+                scheduledTargetAt = 0L,
+                timerEndAt = 0L,
+                status = "online",
+                photoUrl = "",
+                locationUrl = "",
+                coordinatesText = "",
+                payoutDetails = "",
+                createdAt = now
+            )
+        )
+    }
+}
+
+
 fun supabaseClearRemoteTasks(rawUrl: String, rawKey: String, keepSyncIds: Set<String> = emptySet()): Boolean {
     if (rawUrl.isBlank() || rawKey.isBlank()) return false
     return try {
@@ -885,10 +927,166 @@ fun supabaseUploadPhoto(context: Context, rawUrl: String, rawKey: String, imageU
         null
     }
 }
+
+const val SYNC_SERVICE_CHANNEL_ID = "daily_tasks_sync_service_v1"
+const val SYNC_SERVICE_NOTIFICATION_ID = 1001
+
+class SyncForegroundService : android.app.Service() {
+    private val serviceScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + Dispatchers.IO
+    )
+    private var serviceJob: kotlinx.coroutines.Job? = null
+
+    override fun onBind(intent: Intent?): android.os.IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForegroundNotification()
+        if (serviceJob?.isActive != true) {
+            startPollingLoop()
+        }
+        return START_STICKY
+    }
+
+    private fun startForegroundNotification() {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (manager.getNotificationChannel(SYNC_SERVICE_CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    SYNC_SERVICE_CHANNEL_ID,
+                    "Фоновая синхронизация",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Поддержание связи для получения сообщений и заданий в фоне"
+                    setShowBadge(false)
+                }
+                manager.createNotificationChannel(channel)
+            }
+        }
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingOpen = PendingIntent.getActivity(
+            this, 0, openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(this, SYNC_SERVICE_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_popup_sync)
+            .setContentTitle("DailyTasks")
+            .setContentText("Синхронизация активна")
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setOngoing(true)
+            .setContentIntent(pendingOpen)
+            .build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                SYNC_SERVICE_NOTIFICATION_ID,
+                notification,
+                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            )
+        } else {
+            startForeground(SYNC_SERVICE_NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun startPollingLoop() {
+        val prefs = getSharedPreferences("daily_tasks_prefs", Context.MODE_PRIVATE)
+        serviceJob = serviceScope.launch {
+            var heartbeatCounter = 0
+            while (kotlinx.coroutines.isActive) {
+                val sbUrl = prefs.getString("sb_url", "") ?: ""
+                val sbKey = prefs.getString("sb_key", "") ?: ""
+                val isSponsor = prefs.getBoolean("is_sponsor_role", false)
+
+                if (sbUrl.isNotBlank() && sbKey.isNotBlank()) {
+                    if (heartbeatCounter % 3 == 0) {
+                        val myBattery = getBatteryLevelPercent(this@SyncForegroundService)
+                        supabaseSyncPresence(sbUrl, sbKey, isSponsor, myBattery)
+                    }
+                    heartbeatCounter++
+
+                    val records = supabaseFetchAllRecords(sbUrl, sbKey)
+                    if (records.isNotEmpty()) {
+                        val currentIds = records.map { it.id }.toSet()
+                        val savedKnown = prefs.getStringSet("known_sync_ids_set", null)
+                        if (savedKnown == null) {
+                            prefs.edit().putStringSet("known_sync_ids_set", currentIds).apply()
+                        } else {
+                            val newRecords = records.filter { it.id !in savedKnown }
+                            if (newRecords.isNotEmpty()) {
+                                prefs.edit().putStringSet("known_sync_ids_set", currentIds).apply()
+                                val myRoleName = if (isSponsor) "Спонсор" else "Клиент"
+                                val hasNewIncomingChat = newRecords.any { it.itemType == "chat" && it.title != myRoleName }
+                                val hasNewSponsorEvent = isSponsor && newRecords.any {
+                                    (it.itemType == "remote_task" && it.status == "active") ||
+                                        (it.itemType == "payout" && it.status == "pending")
+                                }
+                                val hasNewClientEvent = !isSponsor && newRecords.any {
+                                    (it.itemType == "golden" && it.status == "pending") ||
+                                        (it.itemType == "remote_task" && it.status == "submitted")
+                                }
+
+                                if (hasNewIncomingChat || hasNewSponsorEvent || hasNewClientEvent) {
+                                    playSoundSignal(this@SyncForegroundService, AppSound.TIMER_FINISH)
+                                    val pushTitle = when {
+                                        hasNewIncomingChat -> "Новое сообщение в чате"
+                                        isSponsor -> "Новое задание от Клиента"
+                                        else -> "Новое событие от Спонсора"
+                                    }
+                                    val pushBody = newRecords.lastOrNull()?.title ?: "Откройте приложение"
+                                    ensureTimerNotificationChannel(this@SyncForegroundService)
+                                    val openIntent = Intent(this@SyncForegroundService, MainActivity::class.java).apply {
+                                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                    }
+                                    val pendingOpen = PendingIntent.getActivity(
+                                        this@SyncForegroundService,
+                                        System.currentTimeMillis().toInt(),
+                                        openIntent,
+                                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                                    )
+                                    val customUri = Uri.parse("android.resource://${packageName}/raw/${AppSound.TIMER_FINISH.rawResName}")
+                                    val notification = NotificationCompat.Builder(this@SyncForegroundService, TIMER_CHANNEL_ID)
+                                        .setSmallIcon(android.R.drawable.ic_dialog_info)
+                                        .setContentTitle(pushTitle)
+                                        .setContentText(pushBody)
+                                        .setPriority(NotificationCompat.PRIORITY_HIGH)
+                                        .setAutoCancel(true)
+                                        .setSound(customUri)
+                                        .setContentIntent(pendingOpen)
+                                        .build()
+                                    val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                                    manager.notify(System.currentTimeMillis().toInt(), notification)
+                                }
+                            }
+                        }
+                    }
+                }
+                delay(5000L)
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        serviceJob?.cancel()
+        super.onDestroy()
+    }
+}
+
+fun startSyncForegroundService(context: Context) {
+    val intent = Intent(context, SyncForegroundService::class.java)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        context.startForegroundService(intent)
+    } else {
+        context.startService(intent)
+    }
+}
+
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ensureTimerNotificationChannel(this)
+        startSyncForegroundService(this)
         setContent {
             MaterialTheme {
                 Surface(
@@ -1061,14 +1259,25 @@ fun TaskTrackerApp() {
             .putStringSet("skipped_ids", updatedSkipped)
             .apply()
     }
-        LaunchedEffect(Unit) {
+    val currentIsSponsor by androidx.compose.runtime.rememberUpdatedState(isSponsorRole)
+
+    LaunchedEffect(Unit) {
         var initializedSync = false
         var knownRecordIds = emptySet<String>()
+        var heartbeatCounter = 0
 
         while (true) {
             val sbUrl = prefs.getString("sb_url", "") ?: ""
             val sbKey = prefs.getString("sb_key", "") ?: ""
             if (sbUrl.isNotBlank() && sbKey.isNotBlank()) {
+                if (heartbeatCounter % 5 == 0) {
+                    val myBattery = getBatteryLevelPercent(context)
+                    withContext(Dispatchers.IO) {
+                        supabaseSyncPresence(sbUrl, sbKey, currentIsSponsor, myBattery)
+                    }
+                }
+                heartbeatCounter++
+
                 val records = withContext(Dispatchers.IO) { supabaseFetchAllRecords(sbUrl, sbKey) }
                 if (records.isNotEmpty() || syncRecords.isNotEmpty()) {
                     syncRecords = records
@@ -1081,7 +1290,7 @@ fun TaskTrackerApp() {
                         totalBalanceRub = serverBal
                         prefs.edit().putInt("total_balance_rub", serverBal).apply()
                     }
-                } else if (!isSponsorRole && totalBalanceRub > 0) {
+                } else if (!currentIsSponsor && totalBalanceRub > 0) {
                     withContext(Dispatchers.IO) {
                         supabaseSyncBalance(sbUrl, sbKey, totalBalanceRub, currentDayKey)
                     }
@@ -1095,9 +1304,9 @@ fun TaskTrackerApp() {
                     val newRecords = records.filter { it.id !in knownRecordIds }
                     knownRecordIds = currentIds
 
-                    val myRoleName = if (isSponsorRole) "Спонсор" else "Клиент"
+                    val myRoleName = if (currentIsSponsor) "Спонсор" else "Клиент"
                     val hasNewIncomingChat = newRecords.any { it.itemType == "chat" && it.title != myRoleName }
-                    val hasNewSponsorEvent = isSponsorRole && newRecords.any {
+                    val hasNewSponsorEvent = currentIsSponsor && newRecords.any {
                         (it.itemType == "remote_task" && it.status == "active") ||
                             (it.itemType == "payout" && it.status == "pending")
                     }
@@ -1131,7 +1340,7 @@ fun TaskTrackerApp() {
                     }
                 }
 
-                if (!isSponsorRole) {
+                if (!currentIsSponsor) {
                     var currentList = allTasks
                     var listChanged = false
 
@@ -1369,11 +1578,36 @@ fun TaskTrackerApp() {
             Column {
                 TopAppBar(
                     title = {
-                        Text(
-                            text = "Баланс: $totalBalanceRub ₽",
-                            fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.titleLarge
-                        )
+                        val partnerId = if (isSponsorRole) "presence_client" else "presence_sponsor"
+                        val partnerName = if (isSponsorRole) "Клиент" else "Спонсор"
+                        val partnerRec = syncRecords.firstOrNull { it.id == partnerId }
+                        val isPartnerOnline = partnerRec != null && (nowMillis - partnerRec.createdAt) <= 45_000L
+                        val partnerBattery = partnerRec?.rewardRub
+
+                        Column {
+                            Text(
+                                text = "Баланс: $totalBalanceRub ₽",
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.titleLarge
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = if (isPartnerOnline) "🟢 $partnerName в сети" else "⚪ $partnerName не в сети",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (isPartnerOnline) Color(0xFF2E7D32) else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (partnerBattery != null) {
+                                    Text(
+                                        text = "🔋 $partnerBattery%",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (partnerBattery <= 15) Color(0xFFD32F2F) else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
                     },
                     actions = {
                         Box {
