@@ -2941,14 +2941,13 @@ fun SponsorTasksScreen(
     }
 
     val remoteTasks = records
-    .filter { it.itemType == "remote_task" }
-    .sortedWith(
-        compareByDescending<SyncRecord> { rec ->
-            val isTimeOver = rec.status == "active" && rec.timerEndAt > 0L && nowMillis >= rec.timerEndAt
-            rec.status == "active" && !isTimeOver
-        }.thenByDescending { it.createdAt }
-    )
-
+        .filter { it.itemType == "remote_task" }
+        .sortedWith(
+            compareByDescending<SyncRecord> { rec ->
+                val isTimeOver = rec.status == "active" && rec.timerEndAt > 0L && nowMillis >= rec.timerEndAt
+                rec.status == "active" && !isTimeOver
+            }.thenByDescending { it.createdAt }
+        )
 
     if (remoteTasks.isEmpty()) {
         Box(modifier = modifier, contentAlignment = Alignment.Center) {
@@ -2983,6 +2982,7 @@ fun SponsorTasksScreen(
                         }
                     }
                 }
+
                 val statusLabel = when {
                     rec.status == "expired" || isTimeOver -> "Просрочено (x2: +${rec.rewardRub * 2} ₽)"
                     rec.status == "active" -> {
@@ -3061,7 +3061,26 @@ fun SponsorTasksScreen(
                                 )
                             }
 
-                                                                        if (gps == null) {
+                            if (rec.expectsLocation && !rec.isScheduled) {
+                                val isLocatingThis = isUploading && activeUploadTaskId == rec.id
+                                Button(
+                                    onClick = {
+                                        val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                                        if (!hasFine) {
+                                            locationPermissionLauncher.launch(
+                                                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+                                            )
+                                            Toast.makeText(context, "Разрешите точную геолокацию (GPS) и нажмите ещё раз", Toast.LENGTH_SHORT).show()
+                                            return@Button
+                                        }
+                                        val sbUrl = prefs.getString("sb_url", "") ?: ""
+                                        val sbKey = prefs.getString("sb_key", "") ?: ""
+                                        isUploading = true
+                                        activeUploadTaskId = rec.id
+                                        MainScope().launch {
+                                            val gpsRes = getVerifiedGpsCoordinates(context)
+                                            val gps = gpsRes.getOrNull()
+                                            if (gps == null) {
                                                 isUploading = false
                                                 activeUploadTaskId = null
                                                 Toast.makeText(
@@ -3099,7 +3118,8 @@ fun SponsorTasksScreen(
                                         text = if (isLocatingThis) "Поиск спутников GPS..." else "Отправить мою геопозицию",
                                         fontWeight = FontWeight.Bold
                                     )
-                                } else if (rec.isScheduled) {
+                                }
+                            } else if (rec.isScheduled) {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(
                                         onClick = {
