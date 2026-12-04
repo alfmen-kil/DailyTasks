@@ -160,7 +160,8 @@ data class TaskItem(
     val remoteSyncId: String? = null,
     val remotePhotoUrl: String? = null,
     val remoteLocationUrl: String? = null,
-    val remoteCoordinatesText: String? = null
+    val remoteCoordinatesText: String? = null,
+    val isRemoteSeen: Boolean = false
 ) {
     val isReportTask: Boolean
         get() = isReportCard ||
@@ -489,6 +490,32 @@ fun playSoundSignal(context: Context, sound: AppSound) {
     } catch (_: Exception) {
     }
 }
+fun vibrateIfScreenOff(context: Context) {
+    try {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+        // Проверяем: если экран выключен (isInteractive == false) — запускаем вибрацию
+        if (pm != null && !pm.isInteractive) {
+            val pattern = longArrayOf(0, 350, 150, 350) // Пауза 0мс, вибро 350мс, пауза 150мс, вибро 350мс
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? android.os.VibratorManager
+                vm?.defaultVibrator?.vibrate(
+                    android.os.VibrationEffect.createWaveform(pattern, -1)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    vibrator?.vibrate(android.os.VibrationEffect.createWaveform(pattern, -1))
+                } else {
+                    @Suppress("DEPRECATION")
+                    vibrator?.vibrate(pattern, -1)
+                }
+            }
+        }
+    } catch (_: Exception) {
+    }
+}
+
 fun ensureTimerNotificationChannel(context: Context) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -1116,6 +1143,7 @@ class SyncForegroundService : android.app.Service() {
                                     val channelToUse = if (hasNewIncomingChat) CHAT_CHANNEL_ID else TIMER_CHANNEL_ID
 
                                     playSoundSignal(this@SyncForegroundService, soundToPlay)
+                                    vibrateIfScreenOff(this@SyncForegroundService)
                                     val pushTitle = when {
                                         hasNewIncomingChat -> "Новое сообщение в чате"
                                         isSponsor -> "Новое задание от Клиента"
@@ -1300,7 +1328,8 @@ fun TaskTrackerApp() {
                         remoteSyncId = null,
                         remotePhotoUrl = null,
                         remoteLocationUrl = null,
-                        remoteCoordinatesText = null
+                        remoteCoordinatesText = null,
+                        isRemoteSeen = false
                     )
                 }
             }
@@ -1413,6 +1442,7 @@ fun TaskTrackerApp() {
                         val channelToUse = if (hasNewIncomingChat) CHAT_CHANNEL_ID else TIMER_CHANNEL_ID
 
                         playSoundSignal(context, soundToPlay)
+                        vibrateIfScreenOff(context)
                         val pushTitle = if (hasNewIncomingChat) "Новое сообщение в чате" else "Новое задание от Клиента"
                         val pushBody = newRecords.lastOrNull()?.title ?: "Откройте приложение для проверки"
                         ensureTimerNotificationChannel(context)
@@ -1489,7 +1519,22 @@ fun TaskTrackerApp() {
                             }
                             listChanged = true
                             playSoundSignal(context, AppSound.TIMER_FINISH)
+                            vibrateIfScreenOff(context)
                         }
+                    }
+
+                    val seenActiveIds = records
+                        .filter { it.itemType == "remote_task" && it.status == "active" && it.timerOptions == "seen" }
+                        .map { it.id }
+                        .toSet()
+
+                    if (seenActiveIds.isNotEmpty() && currentList.any { it.remoteSyncId in seenActiveIds && !it.isRemoteSeen }) {
+                        currentList = currentList.map {
+                            if (it.remoteSyncId in seenActiveIds && !it.isRemoteSeen) {
+                                it.copy(isRemoteSeen = true)
+                            } else it
+                        }
+                        listChanged = true
                     }
 
                     if (listChanged) {
@@ -1913,22 +1958,25 @@ fun TaskTrackerApp() {
                             val isTimerRunning = remainingTimerMs > 0L
                             val isDone = task.isCompleted
 
-                                val activeTimerText = when {
+                            val seenMark = if (task.isReportTask && task.isRemoteSeen) " ✓✓" else ""
+                            val activeTimerText = when {
                                 task.hasReportForReview -> "Проверить"
                                 isTimerRunning -> {
                                     val totalSec = remainingTimerMs / 1000L
                                     val hrs = totalSec / 3600L
                                     val mins = (totalSec % 3600L) / 60L
                                     val secs = totalSec % 60L
-                                    if (hrs > 0) {
+                                    val formatted = if (hrs > 0) {
                                         String.format("%d:%02d:%02d", hrs, mins, secs)
                                     } else {
                                         String.format("%02d:%02d", mins, secs)
                                     }
+                                    "$formatted$seenMark"
                                 }
-                                task.isWaitingForReport -> "Ожидает"
+                                task.isWaitingForReport -> "Ожидает$seenMark"
                                 else -> null
                             }
+
 
 
                             val priceLabel = when {
@@ -2638,7 +2686,8 @@ fun TaskTrackerApp() {
                                         remoteSyncId = null,
                                         remotePhotoUrl = null,
                                         remoteLocationUrl = null,
-                                        remoteCoordinatesText = null
+                                        remoteCoordinatesText = null,
+                                        isRemoteSeen = false
                                     )
                                 } else it
                             }
@@ -2661,7 +2710,8 @@ fun TaskTrackerApp() {
                                         remoteSyncId = null,
                                         remotePhotoUrl = null,
                                         remoteLocationUrl = null,
-                                        remoteCoordinatesText = null
+                                        remoteCoordinatesText = null,
+                                        isRemoteSeen = false
                                     )
                                 } else it
                             }
@@ -2831,6 +2881,21 @@ fun SponsorTasksScreen(
                 val isTimeOver = rec.status == "active" && rec.timerEndAt > 0L && nowMillis >= rec.timerEndAt
                 val isActive = rec.status == "active" && !isTimeOver
                 val remMs = (rec.timerEndAt - nowMillis).coerceAtLeast(0L)
+
+                LaunchedEffect(rec.id, isActive, rec.timerOptions) {
+                    if (isActive && rec.timerOptions != "seen") {
+                        val sbUrl = prefs.getString("sb_url", "") ?: ""
+                        val sbKey = prefs.getString("sb_key", "") ?: ""
+                        if (sbUrl.isNotBlank() && sbKey.isNotBlank()) {
+                            val ok = withContext(Dispatchers.IO) {
+                                supabasePatchRecord(sbUrl, sbKey, rec.id, JSONObject().put("timer_options", "seen"))
+                            }
+                            if (ok) {
+                                onRecordUpdated(rec.copy(timerOptions = "seen"))
+                            }
+                        }
+                    }
+                }
                 val statusLabel = when {
                     rec.status == "expired" || isTimeOver -> "Просрочено (x2: +${rec.rewardRub * 2} ₽)"
                     rec.status == "active" -> {
@@ -3735,6 +3800,7 @@ fun saveAllTasks(prefs: SharedPreferences, tasks: List<TaskItem>) {
             put("remotePhotoUrl", t.remotePhotoUrl ?: JSONObject.NULL)
             put("remoteLocationUrl", t.remoteLocationUrl ?: JSONObject.NULL)
             put("remoteCoordinatesText", t.remoteCoordinatesText ?: JSONObject.NULL)
+            put("isRemoteSeen", t.isRemoteSeen)
         })
     }
     prefs.edit().putString("all_tasks_json_v5", arr.toString()).apply()
@@ -3776,7 +3842,8 @@ fun loadOrInitAllTasks(context: Context, prefs: SharedPreferences): List<TaskIte
                         remoteSyncId = if (obj.isNull("remoteSyncId")) null else obj.optString("remoteSyncId"),
                         remotePhotoUrl = if (obj.isNull("remotePhotoUrl")) null else obj.optString("remotePhotoUrl"),
                         remoteLocationUrl = if (obj.isNull("remoteLocationUrl")) null else obj.optString("remoteLocationUrl"),
-                        remoteCoordinatesText = if (obj.isNull("remoteCoordinatesText")) null else obj.optString("remoteCoordinatesText")
+                        remoteCoordinatesText = if (obj.isNull("remoteCoordinatesText")) null else obj.optString("remoteCoordinatesText"),
+                        isRemoteSeen = obj.optBoolean("isRemoteSeen", false)
                     )
                 )
             }
