@@ -725,7 +725,7 @@ fun supabaseInsertRecord(rawUrl: String, rawKey: String, record: SyncRecord): Bo
     return try {
         val baseUrl = supabaseCleanUrl(rawUrl)
         val key = rawKey.trim()
-        val url = URL("$baseUrl/rest/v1/sync_items")
+        val url = URL("$baseUrl/rest/v1/sync_items?on_conflict=id")
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 10000
@@ -734,7 +734,7 @@ fun supabaseInsertRecord(rawUrl: String, rawKey: String, record: SyncRecord): Bo
             setRequestProperty("apikey", key)
             setRequestProperty("Authorization", "Bearer $key")
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            setRequestProperty("Prefer", "return=minimal")
+            setRequestProperty("Prefer", "resolution=merge-duplicates,return=minimal")
         }
         val payload = JSONObject().apply {
             put("id", record.id)
@@ -773,13 +773,15 @@ fun supabasePatchRecord(rawUrl: String, rawKey: String, recordId: String, update
         val itemUrl = URL("$baseUrl/rest/v1/sync_items?id=eq.$encodedId")
 
         val patchConn = (itemUrl.openConnection() as HttpURLConnection).apply {
-            requestMethod = "PATCH"
+            requestMethod = "POST"
             connectTimeout = 10000
             readTimeout = 10000
             doOutput = true
             setRequestProperty("apikey", key)
             setRequestProperty("Authorization", "Bearer $key")
+            setRequestProperty("X-HTTP-Method-Override", "PATCH")
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setRequestProperty("Accept", "application/json")
             setRequestProperty("Prefer", "return=representation")
         }
         patchConn.outputStream.use { os ->
@@ -1427,8 +1429,6 @@ fun TaskTrackerApp() {
     val currentIsSponsor by androidx.compose.runtime.rememberUpdatedState(isSponsorRole)
 
     LaunchedEffect(Unit) {
-        var initializedSync = false
-        var knownRecordIds = emptySet<String>()
         var heartbeatCounter = 0
 
         while (true) {
@@ -1458,54 +1458,6 @@ fun TaskTrackerApp() {
                 } else if (!currentIsSponsor && totalBalanceRub > 0) {
                     withContext(Dispatchers.IO) {
                         supabaseSyncBalance(sbUrl, sbKey, totalBalanceRub, currentDayKey)
-                    }
-                }
-
-                val currentIds = records.map { it.id }.toSet()
-                if (!initializedSync) {
-                    knownRecordIds = currentIds
-                    initializedSync = true
-                } else {
-                    val newRecords = records.filter { it.id !in knownRecordIds }
-                    knownRecordIds = currentIds
-
-                    val myRoleName = if (currentIsSponsor) "Спонсор" else "Клиент"
-                    val hasNewIncomingChat = newRecords.any { it.itemType == "chat" && it.title != myRoleName }
-                    val hasNewSponsorEvent = currentIsSponsor && newRecords.any {
-                        (it.itemType == "remote_task" && it.status == "active") ||
-                            (it.itemType == "payout" && it.status == "pending")
-                    }
-
-                    if (hasNewIncomingChat || hasNewSponsorEvent) {
-                        val soundToPlay = if (hasNewIncomingChat) AppSound.CHAT_MESSAGE else AppSound.TIMER_FINISH
-                        val channelToUse = if (hasNewIncomingChat) CHAT_CHANNEL_ID else TIMER_CHANNEL_ID
-
-                        playSoundSignal(context, soundToPlay)
-                        vibrateIfScreenOff(context)
-                        val pushTitle = if (hasNewIncomingChat) "Новое сообщение в чате" else "Новое задание от Клиента"
-                        val pushBody = newRecords.lastOrNull()?.title ?: "Откройте приложение для проверки"
-                        ensureTimerNotificationChannel(context)
-                        val openIntent = Intent(context, MainActivity::class.java).apply {
-                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                        }
-                        val pendingOpen = PendingIntent.getActivity(
-                            context,
-                            System.currentTimeMillis().toInt(),
-                            openIntent,
-                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                        )
-                        val customUri = Uri.parse("android.resource://${context.packageName}/raw/${soundToPlay.rawResName}")
-                        val notification = NotificationCompat.Builder(context, channelToUse)
-                            .setSmallIcon(android.R.drawable.ic_dialog_info)
-                            .setContentTitle(pushTitle)
-                            .setContentText(pushBody)
-                            .setPriority(NotificationCompat.PRIORITY_HIGH)
-                            .setAutoCancel(true)
-                            .setSound(customUri)
-                            .setContentIntent(pendingOpen)
-                            .build()
-                        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                        manager.notify(System.currentTimeMillis().toInt(), notification)
                     }
                 }
 
