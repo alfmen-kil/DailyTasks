@@ -1317,7 +1317,7 @@ fun TaskTrackerApp() {
 
     var showSupabaseSettings by remember { mutableStateOf(false) }
     var showServiceMenu by remember { mutableStateOf(false) }
-        var lastReadChatTime by remember {
+    var lastReadChatTime by remember {
         mutableLongStateOf(prefs.getLong(if (isSponsorRole) "last_read_chat_sponsor" else "last_read_chat_client", 0L))
     }
 
@@ -1339,7 +1339,7 @@ fun TaskTrackerApp() {
         }
     }
 
-        fun performDailyReset(newDateKey: String) {
+    fun performDailyReset(newDateKey: String) {
         currentDayKey = newDateKey
         val keptGoldenIds = mutableSetOf<String>()
         val keptPinnedRemoteIds = mutableSetOf<String>()
@@ -1415,7 +1415,6 @@ fun TaskTrackerApp() {
         }
     }
 
-
     fun skipTaskForToday(taskId: String) {
         val updatedSkipped = skippedTodayIds + taskId
         skippedTodayIds = updatedSkipped
@@ -1424,6 +1423,7 @@ fun TaskTrackerApp() {
             .putStringSet("skipped_ids", updatedSkipped)
             .apply()
     }
+
     val currentIsSponsor by androidx.compose.runtime.rememberUpdatedState(isSponsorRole)
 
     LaunchedEffect(Unit) {
@@ -1559,6 +1559,26 @@ fun TaskTrackerApp() {
                             listChanged = true
                             playSoundSignal(context, AppSound.TIMER_FINISH)
                             vibrateIfScreenOff(context)
+                        }
+                    }
+
+                    val diskTasks = loadOrInitAllTasks(context, prefs)
+                    for (dTask in diskTasks) {
+                        if (dTask.hasReportForReview) {
+                            val memTask = currentList.firstOrNull { it.id == dTask.id && !it.isCompleted && !it.hasReportForReview }
+                            if (memTask != null) {
+                                currentList = currentList.map {
+                                    if (it.id == dTask.id) {
+                                        it.copy(
+                                            timerEndAt = 0L,
+                                            remotePhotoUrl = dTask.remotePhotoUrl,
+                                            remoteLocationUrl = dTask.remoteLocationUrl,
+                                            remoteCoordinatesText = dTask.remoteCoordinatesText
+                                        )
+                                    } else it
+                                }
+                                listChanged = true
+                            }
                         }
                     }
 
@@ -1881,7 +1901,7 @@ fun TaskTrackerApp() {
                         }
                     }
                 )
-                                val myRoleName = if (isSponsorRole) "Спонсор" else "Клиент"
+                val myRoleName = if (isSponsorRole) "Спонсор" else "Клиент"
                 val latestIncomingChatTime = syncRecords
                     .filter { it.itemType == "chat" && it.title != myRoleName }
                     .maxOfOrNull { it.createdAt } ?: 0L
@@ -1934,7 +1954,6 @@ fun TaskTrackerApp() {
                             selected = selectedTab == 2,
                             onClick = { selectedTab = 2 },
                             text = { Text(chatTabTitle, fontWeight = FontWeight.SemiBold) }
-
                         )
                     } else {
                         Tab(
@@ -1942,9 +1961,9 @@ fun TaskTrackerApp() {
                             onClick = { selectedTab = 0 },
                             text = {
                                 val activeCount = syncRecords.count {
-                                it.itemType == "remote_task" &&
-                                    it.status == "active" &&
-                                    (it.timerEndAt <= 0L || nowMillis < it.timerEndAt)
+                                    it.itemType == "remote_task" &&
+                                        it.status == "active" &&
+                                        (it.timerEndAt <= 0L || nowMillis < it.timerEndAt)
                                 }
                                 val label = if (activeCount > 0) "Задания ($activeCount)" else "Задания"
                                 Text(label, fontWeight = FontWeight.SemiBold)
@@ -2016,8 +2035,6 @@ fun TaskTrackerApp() {
                                 else -> null
                             }
 
-
-
                             val priceLabel = when {
                                 task.hasReportForReview -> "+${task.effectiveReward} ₽"
                                 task.isSatisfactionTask && !isDone -> "${task.rewardRub} / ${task.dissatisfiedRewardRub} ₽"
@@ -2048,7 +2065,6 @@ fun TaskTrackerApp() {
                                 }
                             )
                         }
-
                     }
 
                     val allActiveTasksForDay = allTasks.filter {
@@ -2241,6 +2257,7 @@ fun TaskTrackerApp() {
             }
         }
     }
+
     taskForAction?.let { task ->
         val firstOpt = task.timerOptions.firstOrNull()
 
@@ -2395,7 +2412,7 @@ fun TaskTrackerApp() {
                                         payoutDetails = "",
                                         createdAt = System.currentTimeMillis()
                                     )
-                                    Toast.makeText(context, "Отправка через 10 сек. — успейте переключить роль и погасить экран!", Toast.LENGTH_LONG).show()
+                                    Toast.makeText(context, "Отчётное задание отправлено Спонсору!", Toast.LENGTH_SHORT).show()
                                     MainScope().launch(Dispatchers.IO) {
                                         supabaseInsertRecord(sbUrl, sbKey, rec)
                                     }
@@ -2436,7 +2453,7 @@ fun TaskTrackerApp() {
                                         payoutDetails = "",
                                         createdAt = System.currentTimeMillis()
                                     )
-                                    Toast.makeText(context, "Отправка через 10 сек. — успейте переключить роль и погасить экран!", Toast.LENGTH_LONG).show()
+                                    Toast.makeText(context, "Отчётное задание отправлено Спонсору!", Toast.LENGTH_SHORT).show()
                                     MainScope().launch(Dispatchers.IO) {
                                         supabaseInsertRecord(sbUrl, sbKey, rec)
                                     }
@@ -2520,7 +2537,6 @@ fun TaskTrackerApp() {
                             }
                         }
                     }
-
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -2685,6 +2701,7 @@ fun TaskTrackerApp() {
             }
         )
     }
+
     taskForUndo?.let { task ->
         val isTimerRunning = task.timerEndAt > System.currentTimeMillis()
         val rewardToDeduct = task.effectiveReward
@@ -2776,7 +2793,6 @@ fun TaskTrackerApp() {
         )
     }
 
-
     if (showSupabaseSettings) {
         SupabaseSettingsDialog(
             prefs = prefs,
@@ -2785,6 +2801,7 @@ fun TaskTrackerApp() {
         )
     }
 }
+
 @Composable
 fun SponsorTasksScreen(
     modifier: Modifier,
