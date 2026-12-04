@@ -380,27 +380,83 @@ fun EmbeddedOsmMap(points: List<Pair<Double, Double>>, modifier: Modifier = Modi
 }
 
 @SuppressLint("MissingPermission")
-fun getDeviceGpsCoordinates(context: Context): Pair<String, String>? {
-    return try {
-        val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
-        val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
-        var bestLoc: android.location.Location? = null
-        for (p in providers) {
-            if (lm.isProviderEnabled(p)) {
-                val loc = lm.getLastKnownLocation(p)
-                if (loc != null && (bestLoc == null || loc.time > bestLoc.time)) {
-                    bestLoc = loc
+suspend fun getVerifiedGpsCoordinates(context: Context): Result<Pair<String, String>> {
+    val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        ?: return Result.failure(Exception("Служба геолокации недоступна"))
+
+    if (!lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+        return Result.failure(Exception("Включите GPS (Геолокацию) в шторке телефона!"))
+    }
+
+    // 1. Сначала проверяем, нет ли в кэше совсем свежего (не старше 15 сек) и точного (до 50 м) GPS-сигнала
+    val recentGps = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+    val now = System.currentTimeMillis()
+    if (recentGps != null &&
+        (now - recentGps.time) <= 15_000L &&
+        recentGps.hasAccuracy() &&
+        recentGps.accuracy <= 50f &&
+        (recentGps.latitude != 0.0 || recentGps.longitude != 0.0)
+    ) {
+        val coordsDisplay = String.format(Locale.US, "%.6f, %.6f", recentGps.latitude, recentGps.longitude)
+        return Result.success(Pair(coordsDisplay, buildYandexMapsUrl(recentGps.latitude, recentGps.longitude)))
+    }
+
+    // 2. Иначе запрашиваем живой сигнал со спутников (ждём до 12 секунд)
+    var bestReceived: android.location.Location? = null
+    val freshLocation = kotlinx.coroutines.withTimeoutOrNull(12_000L) {
+        kotlinx.coroutines.suspendCancellableCoroutine<android.location.Location> { cont ->
+            val listener = object : android.location.LocationListener {
+                override fun onLocationChanged(location: android.location.Location) {
+                    if (location.latitude == 0.0 && location.longitude == 0.0) return
+                    if (bestReceived == null || location.accuracy < (bestReceived?.accuracy ?: Float.MAX_VALUE)) {
+                        bestReceived = location
+                    }
+                    // Принимаем сигнал, как только точность GPS стала лучше 65 метров
+                    if (location.hasAccuracy() && location.accuracy <= 65f) {
+                        lm.removeUpdates(this)
+                        if (cont.isActive) {
+                            cont.resumeWith(Result.success(location))
+                        }
+                    }
+                }
+                override fun onProviderDisabled(provider: String) {}
+                override fun onProviderEnabled(provider: String) {}
+                @Deprecated("Deprecated in Java")
+                override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+            }
+
+            try {
+                lm.requestLocationUpdates(
+                    LocationManager.GPS_PROVIDER,
+                    500L,
+                    0f,
+                    listener,
+                    android.os.Looper.getMainLooper()
+                )
+            } catch (e: Exception) {
+                if (cont.isActive) {
+                    cont.resumeWith(Result.failure(e))
                 }
             }
+
+            cont.invokeOnCancellation {
+                lm.removeUpdates(listener)
+            }
         }
-        if (bestLoc != null) {
-            val coordsDisplay = String.format(Locale.US, "%.6f, %.6f", bestLoc.latitude, bestLoc.longitude)
-            Pair(coordsDisplay, buildYandexMapsUrl(bestLoc.latitude, bestLoc.longitude))
-        } else {
-            null
+    }
+
+    val finalLoc = freshLocation ?: bestReceived
+    return when {
+        finalLoc == null -> {
+            Result.failure(Exception("Спутники GPS не найдены. Подойдите к окну или выйдите на улицу"))
         }
-    } catch (_: Exception) {
-        null
+        finalLoc.hasAccuracy() && finalLoc.accuracy > 100f -> {
+            Result.failure(Exception("Слишком слабый сигнал GPS (погрешность ${finalLoc.accuracy.toInt()} м). Попробуйте ещё раз"))
+        }
+        else -> {
+            val coordsDisplay = String.format(Locale.US, "%.6f, %.6f", finalLoc.latitude, finalLoc.longitude)
+            Result.success(Pair(coordsDisplay, buildYandexMapsUrl(finalLoc.latitude, finalLoc.longitude)))
+        }
     }
 }
 
@@ -3005,26 +3061,16 @@ fun SponsorTasksScreen(
                                 )
                             }
 
-                            if (rec.expectsLocation && !rec.isScheduled) {
-                                Button(
-                                    onClick = {
-                                        val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-                                        val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-                                        if (!hasFine && !hasCoarse) {
-                                            locationPermissionLauncher.launch(
-                                                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
-                                            )
-                                            Toast.makeText(context, "Разрешите доступ к геолокации и нажмите ещё раз", Toast.LENGTH_SHORT).show()
-                                            return@Button
-                                        }
-                                        val gps = getDeviceGpsCoordinates(context)
-                                        if (gps == null) {
-                                            Toast.makeText(context, "Включите GPS на телефоне и попробуйте снова", Toast.LENGTH_LONG).show()
-                                            return@Button
-                                        }
-                                        val sbUrl = prefs.getString("sb_url", "") ?: ""
-                                        val sbKey = prefs.getString("sb_key", "") ?: ""
-                                        MainScope().launch {
+                                                                        if (gps == null) {
+                                                isUploading = false
+                                                activeUploadTaskId = null
+                                                Toast.makeText(
+                                                    context,
+                                                    gpsRes.exceptionOrNull()?.message ?: "Не удалось поймать сигнал GPS",
+                                                    Toast.LENGTH_LONG
+                                                ).show()
+                                                return@launch
+                                            }
                                             val ok = withContext(Dispatchers.IO) {
                                                 supabasePatchRecord(
                                                     sbUrl, sbKey, rec.id,
@@ -3034,19 +3080,26 @@ fun SponsorTasksScreen(
                                                         .put("location_url", gps.second)
                                                 )
                                             }
+                                            isUploading = false
+                                            activeUploadTaskId = null
                                             if (ok) {
                                                 onRecordUpdated(rec.copy(status = "submitted", coordinatesText = gps.first, locationUrl = gps.second))
-                                                Toast.makeText(context, "Координаты (${gps.first}) отправлены!", Toast.LENGTH_SHORT).show()
+                                                Toast.makeText(context, "Точные GPS-координаты (${gps.first}) отправлены!", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                Toast.makeText(context, "Ошибка отправки координат в Supabase", Toast.LENGTH_SHORT).show()
                                             }
                                         }
                                     },
+                                    enabled = !isUploading,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Icon(Icons.Default.LocationOn, contentDescription = null)
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Отправить мою геопозицию", fontWeight = FontWeight.Bold)
-                                }
-                            } else if (rec.isScheduled) {
+                                    Text(
+                                        text = if (isLocatingThis) "Поиск спутников GPS..." else "Отправить мою геопозицию",
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                } else if (rec.isScheduled) {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(
                                         onClick = {
