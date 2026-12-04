@@ -725,7 +725,7 @@ fun supabaseInsertRecord(rawUrl: String, rawKey: String, record: SyncRecord): Bo
     return try {
         val baseUrl = supabaseCleanUrl(rawUrl)
         val key = rawKey.trim()
-        val url = URL("$baseUrl/rest/v1/sync_items?on_conflict=id")
+        val url = URL("$baseUrl/rest/v1/sync_items")
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 10000
@@ -734,7 +734,7 @@ fun supabaseInsertRecord(rawUrl: String, rawKey: String, record: SyncRecord): Bo
             setRequestProperty("apikey", key)
             setRequestProperty("Authorization", "Bearer $key")
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            setRequestProperty("Prefer", "resolution=merge-duplicates,return=minimal")
+            setRequestProperty("Prefer", "return=minimal")
         }
         val payload = JSONObject().apply {
             put("id", record.id)
@@ -772,29 +772,52 @@ fun supabasePatchRecord(rawUrl: String, rawKey: String, recordId: String, update
         val encodedId = java.net.URLEncoder.encode(recordId, "UTF-8")
         val itemUrl = URL("$baseUrl/rest/v1/sync_items?id=eq.$encodedId")
 
-        val patchConn = (itemUrl.openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
+        val getConn = (itemUrl.openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 10000
+            readTimeout = 10000
+            setRequestProperty("apikey", key)
+            setRequestProperty("Authorization", "Bearer $key")
+        }
+        val getCode = getConn.responseCode
+        if (getCode !in 200..299) {
+            getConn.disconnect()
+            return false
+        }
+        val currentBody = getConn.inputStream.bufferedReader(Charsets.UTF_8).readText()
+        getConn.disconnect()
+
+        val arr = JSONArray(currentBody)
+        if (arr.length() == 0) return false
+        val mergedObj = arr.getJSONObject(0)
+
+        // Защита: отметка о просмотре "seen" не перезапишет уже отправленный отчёт
+        if (updates.optString("timer_options") == "seen" && mergedObj.optString("status") != "active") {
+            return true
+        }
+
+        val keys = updates.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            mergedObj.put(k, updates.get(k))
+        }
+
+        val putConn = (itemUrl.openConnection() as HttpURLConnection).apply {
+            requestMethod = "PUT"
             connectTimeout = 10000
             readTimeout = 10000
             doOutput = true
             setRequestProperty("apikey", key)
             setRequestProperty("Authorization", "Bearer $key")
-            setRequestProperty("X-HTTP-Method-Override", "PATCH")
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            setRequestProperty("Accept", "application/json")
-            setRequestProperty("Prefer", "return=representation")
+            setRequestProperty("Prefer", "return=minimal")
         }
-        patchConn.outputStream.use { os ->
-            os.write(updates.toString().toByteArray(Charsets.UTF_8))
+        putConn.outputStream.use { os ->
+            os.write(mergedObj.toString().toByteArray(Charsets.UTF_8))
         }
-        val code = patchConn.responseCode
-        val respBody = if (code in 200..299) {
-            patchConn.inputStream.bufferedReader(Charsets.UTF_8).readText()
-        } else {
-            "[]"
-        }
-        patchConn.disconnect()
-        code in 200..299 && JSONArray(respBody).length() > 0
+        val putCode = putConn.responseCode
+        putConn.disconnect()
+        putCode in 200..299
     } catch (_: Exception) {
         false
     }
