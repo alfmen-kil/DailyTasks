@@ -584,45 +584,74 @@ fun showTimerFinishedNotification(context: Context, title: String, rewardRub: In
 class TimerAlertReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val taskId = intent.getStringExtra("task_id") ?: return
-        val prefs = context.getSharedPreferences("daily_tasks_prefs", Context.MODE_PRIVATE)
-        val allTasks = loadOrInitAllTasks(context, prefs)
-        val target = allTasks.find { it.id == taskId } ?: return
+        val pendingResult = goAsync()
+        MainScope().launch(Dispatchers.IO) {
+            try {
+                val prefs = context.getSharedPreferences("daily_tasks_prefs", Context.MODE_PRIVATE)
+                val allTasks = loadOrInitAllTasks(context, prefs)
+                val target = allTasks.find { it.id == taskId } ?: return@launch
 
-        if (target.timerEndAt > 0L && !target.isCompleted) {
-            val baseReward = target.effectiveReward
-            val penaltyReward = target.dissatisfiedRewardRub ?: (baseReward * 2)
-            val finalReward = if (target.isSponsorDeliverable) penaltyReward else baseReward
+                if (target.timerEndAt > 0L && !target.isCompleted) {
+                    val syncId = target.remoteSyncId
+                    val sbUrl = prefs.getString("sb_url", "") ?: ""
+                    val sbKey = prefs.getString("sb_key", "") ?: ""
 
-            val currentBalance = prefs.getInt("total_balance_rub", 0)
+                    // Проверяем в Supabase, не успел ли Спонсор уже сдать отчёт
+                    if (!syncId.isNullOrBlank() && sbUrl.isNotBlank() && sbKey.isNotBlank()) {
+                        val serverRecords = supabaseFetchAllRecords(sbUrl, sbKey)
+                        val serverRec = serverRecords.firstOrNull { it.id == syncId }
+                        if (serverRec != null && (serverRec.status == "submitted" || serverRec.status == "approved")) {
+                            val updated = allTasks.map {
+                                if (it.id == target.id) {
+                                    it.copy(
+                                        timerEndAt = 0L,
+                                        remotePhotoUrl = serverRec.photoUrl.ifBlank { it.remotePhotoUrl },
+                                        remoteLocationUrl = serverRec.locationUrl.ifBlank { it.remoteLocationUrl },
+                                        remoteCoordinatesText = serverRec.coordinatesText.ifBlank { it.remoteCoordinatesText }
+                                    )
+                                } else it
+                            }
+                            saveAllTasks(prefs, updated)
+                            playSoundSignal(context, AppSound.TIMER_FINISH)
+                            vibrateIfScreenOff(context)
+                            return@launch
+                        }
+                    }
 
-            val updated = allTasks.map {
-                if (it.id == target.id) {
-                    it.copy(
-                        timerEndAt = 0L,
-                        activeTimerMinutes = null,
-                        chosenRewardRub = finalReward,
-                        scheduledTargetAt = 0L,
-                        isCompleted = true
-                    )
-                } else it
-            }
-            prefs.edit().putInt("total_balance_rub", currentBalance + finalReward).apply()
-            saveAllTasks(prefs, updated)
+                    val baseReward = target.effectiveReward
+                    val penaltyReward = target.dissatisfiedRewardRub ?: (baseReward * 2)
+                    val finalReward = if (target.isSponsorDeliverable) penaltyReward else baseReward
 
-            playSoundSignal(context, AppSound.TIMER_FINISH)
-            val notifTitle = if (target.isSponsorDeliverable) "Спонсор не уложился в срок: ${target.title}" else target.title
-            showTimerFinishedNotification(context, notifTitle, finalReward)
+                    val currentBalance = prefs.getInt("total_balance_rub", 0)
 
-            val syncId = target.remoteSyncId
-            val sbUrl = prefs.getString("sb_url", "") ?: ""
-            val sbKey = prefs.getString("sb_key", "") ?: ""
-            if (!syncId.isNullOrBlank() && sbUrl.isNotBlank() && sbKey.isNotBlank()) {
-                MainScope().launch(Dispatchers.IO) {
-                    supabasePatchRecord(
-                        sbUrl, sbKey, syncId,
-                        JSONObject().put("status", "expired").put("reward_rub", finalReward)
-                    )
+                    val updated = allTasks.map {
+                        if (it.id == target.id) {
+                            it.copy(
+                                timerEndAt = 0L,
+                                activeTimerMinutes = null,
+                                chosenRewardRub = finalReward,
+                                scheduledTargetAt = 0L,
+                                isCompleted = true
+                            )
+                        } else it
+                    }
+                    prefs.edit().putInt("total_balance_rub", currentBalance + finalReward).apply()
+                    saveAllTasks(prefs, updated)
+
+                    playSoundSignal(context, AppSound.TIMER_FINISH)
+                    vibrateIfScreenOff(context)
+                    val notifTitle = if (target.isSponsorDeliverable) "Спонсор не уложился в срок: ${target.title}" else target.title
+                    showTimerFinishedNotification(context, notifTitle, finalReward)
+
+                    if (!syncId.isNullOrBlank() && sbUrl.isNotBlank() && sbKey.isNotBlank()) {
+                        supabasePatchRecord(
+                            sbUrl, sbKey, syncId,
+                            JSONObject().put("status", "expired").put("reward_rub", finalReward)
+                        )
+                    }
                 }
+            } finally {
+                pendingResult.finish()
             }
         }
     }
@@ -743,46 +772,27 @@ fun supabasePatchRecord(rawUrl: String, rawKey: String, recordId: String, update
         val encodedId = java.net.URLEncoder.encode(recordId, "UTF-8")
         val itemUrl = URL("$baseUrl/rest/v1/sync_items?id=eq.$encodedId")
 
-        val getConn = (itemUrl.openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 10000
-            readTimeout = 10000
-            setRequestProperty("apikey", key)
-            setRequestProperty("Authorization", "Bearer $key")
-        }
-        val getCode = getConn.responseCode
-        if (getCode !in 200..299) {
-            getConn.disconnect()
-            return false
-        }
-        val currentBody = getConn.inputStream.bufferedReader(Charsets.UTF_8).readText()
-        getConn.disconnect()
-
-        val arr = JSONArray(currentBody)
-        if (arr.length() == 0) return false
-        val mergedObj = arr.getJSONObject(0)
-        val keys = updates.keys()
-        while (keys.hasNext()) {
-            val k = keys.next()
-            mergedObj.put(k, updates.get(k))
-        }
-
-        val putConn = (itemUrl.openConnection() as HttpURLConnection).apply {
-            requestMethod = "PUT"
+        val patchConn = (itemUrl.openConnection() as HttpURLConnection).apply {
+            requestMethod = "PATCH"
             connectTimeout = 10000
             readTimeout = 10000
             doOutput = true
             setRequestProperty("apikey", key)
             setRequestProperty("Authorization", "Bearer $key")
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            setRequestProperty("Prefer", "return=minimal")
+            setRequestProperty("Prefer", "return=representation")
         }
-        putConn.outputStream.use { os ->
-            os.write(mergedObj.toString().toByteArray(Charsets.UTF_8))
+        patchConn.outputStream.use { os ->
+            os.write(updates.toString().toByteArray(Charsets.UTF_8))
         }
-        val putCode = putConn.responseCode
-        putConn.disconnect()
-        putCode in 200..299
+        val code = patchConn.responseCode
+        val respBody = if (code in 200..299) {
+            patchConn.inputStream.bufferedReader(Charsets.UTF_8).readText()
+        } else {
+            "[]"
+        }
+        patchConn.disconnect()
+        code in 200..299 && JSONArray(respBody).length() > 0
     } catch (_: Exception) {
         false
     }
@@ -793,7 +803,7 @@ fun supabaseFetchAllRecords(rawUrl: String, rawKey: String): List<SyncRecord> {
     return try {
         val baseUrl = supabaseCleanUrl(rawUrl)
         val key = rawKey.trim()
-        val url = URL("$baseUrl/rest/v1/sync_items?select=*&order=created_at.asc&limit=150")
+        val url = URL("$baseUrl/rest/v1/sync_items?select=*&order=created_at.desc&limit=150")
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 10000
@@ -833,7 +843,7 @@ fun supabaseFetchAllRecords(rawUrl: String, rawKey: String): List<SyncRecord> {
                 )
             )
         }
-        list
+        list.reversed()
     } catch (_: Exception) {
         emptyList()
     }
@@ -1119,14 +1129,42 @@ class SyncForegroundService : android.app.Service() {
 
                     val records = supabaseFetchAllRecords(sbUrl, sbKey)
                     if (records.isNotEmpty()) {
-                        val currentIds = records.map { it.id }.toSet()
-                        val savedKnown = prefs.getStringSet("known_sync_ids_set", null)
+                        // Если мы Клиент — сразу сохраняем пришедшие отчёты в память и отменяем будильник просрочки
+                        if (!isSponsor) {
+                            val submittedRecs = records.filter { it.itemType == "remote_task" && it.status == "submitted" }
+                            if (submittedRecs.isNotEmpty()) {
+                                val localTasks = loadOrInitAllTasks(this@SyncForegroundService, prefs)
+                                var localChanged = false
+                                val updatedLocal = localTasks.map { task ->
+                                    val match = submittedRecs.firstOrNull {
+                                        it.id == task.remoteSyncId && !task.isCompleted && !task.hasReportForReview
+                                    }
+                                    if (match != null) {
+                                        localChanged = true
+                                        scheduleTaskTimerAlarm(this@SyncForegroundService, task, 0, 0, 0L)
+                                        task.copy(
+                                            timerEndAt = 0L,
+                                            remotePhotoUrl = match.photoUrl.ifBlank { null },
+                                            remoteLocationUrl = match.locationUrl.ifBlank { null },
+                                            remoteCoordinatesText = match.coordinatesText.ifBlank { null }
+                                        )
+                                    } else task
+                                }
+                                if (localChanged) {
+                                    saveAllTasks(prefs, updatedLocal)
+                                }
+                            }
+                        }
+
+                        // Отслеживаем связку id + status, чтобы поймать изменение статуса на "submitted"
+                        val currentEventKeys = records.map { "${it.id}:${it.status}" }.toSet()
+                        val savedKnown = prefs.getStringSet("known_sync_event_keys_v2", null)
                         if (savedKnown == null) {
-                            prefs.edit().putStringSet("known_sync_ids_set", currentIds).apply()
+                            prefs.edit().putStringSet("known_sync_event_keys_v2", currentEventKeys).apply()
                         } else {
-                            val newRecords = records.filter { it.id !in savedKnown }
+                            val newRecords = records.filter { "${it.id}:${it.status}" !in savedKnown }
                             if (newRecords.isNotEmpty()) {
-                                prefs.edit().putStringSet("known_sync_ids_set", currentIds).apply()
+                                prefs.edit().putStringSet("known_sync_event_keys_v2", currentEventKeys).apply()
                                 val myRoleName = if (isSponsor) "Спонсор" else "Клиент"
                                 val hasNewIncomingChat = newRecords.any { it.itemType == "chat" && it.title != myRoleName }
                                 val hasNewSponsorEvent = isSponsor && newRecords.any {
@@ -1139,6 +1177,7 @@ class SyncForegroundService : android.app.Service() {
                                 }
 
                                 if (hasNewIncomingChat || hasNewSponsorEvent || hasNewClientEvent) {
+
                                     val soundToPlay = if (hasNewIncomingChat) AppSound.CHAT_MESSAGE else AppSound.TIMER_FINISH
                                     val channelToUse = if (hasNewIncomingChat) CHAT_CHANNEL_ID else TIMER_CHANNEL_ID
 
