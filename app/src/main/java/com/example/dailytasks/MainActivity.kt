@@ -4209,7 +4209,7 @@ object VaultCryptoManager {
     fun encryptBytes(plainBytes: ByteArray): ByteArray {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
-        val iv = cipher.iv // 12 байт
+        val iv = cipher.iv
         val cipherText = cipher.doFinal(plainBytes)
         return ByteArray(1 + iv.size + cipherText.size).apply {
             this[0] = iv.size.toByte()
@@ -4425,13 +4425,17 @@ fun PersonalVaultScreen(onClose: () -> Unit) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
+    var tempCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var tempCameraFile by remember { mutableStateOf<File?>(null) }
+    var isPickingMedia by remember { mutableStateOf(false) }
+
     // Запрет скриншотов (FLAG_SECURE) и автоблокировка при сворачивании приложения
     DisposableEffect(lifecycleOwner) {
         val window = (context as? android.app.Activity)?.window
         window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
 
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
+            if (event == Lifecycle.Event.ON_STOP && !isPickingMedia) {
                 onClose()
             }
         }
@@ -4452,21 +4456,6 @@ fun PersonalVaultScreen(onClose: () -> Unit) {
     var editingCred by remember { mutableStateOf<VaultCredential?>(null) }
     var fullscreenPhoto by remember { mutableStateOf<VaultPhotoMeta?>(null) }
 
-    var tempCameraUri by remember { mutableStateOf<Uri?>(null) }
-    var tempCameraFile by remember { mutableStateOf<File?>(null) }
-    var isPickingMedia by remember { mutableStateOf(false) }
-
-    // Запрет скриншотов (FLAG_SECURE) и автоблокировка при сворачивании приложения
-    DisposableEffect(lifecycleOwner) {
-        val window = (context as? android.app.Activity)?.window
-        window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP && !isPickingMedia) {
-                onClose()
-            }
-        }
-
     val vaultCamPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -4478,6 +4467,7 @@ fun PersonalVaultScreen(onClose: () -> Unit) {
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
+        isPickingMedia = false
         val file = tempCameraFile
         if (success && file != null && file.exists()) {
             MainScope().launch {
@@ -4954,5 +4944,3 @@ fun PersonalVaultScreen(onClose: () -> Unit) {
         )
     }
 }
-
-
