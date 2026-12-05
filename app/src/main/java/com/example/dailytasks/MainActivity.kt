@@ -149,6 +149,8 @@ import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 
 const val REPORT_GROUP_NAME = "Отчётные"
 const val GOLDEN_GROUP_NAME = "Золотая карточка"
@@ -5262,7 +5264,7 @@ fun PersonalVaultScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(photo.id) {
-                        androidx.compose.foundation.gestures.detectTapGestures(
+                        detectTapGestures(
                             onTap = {
                                 if (showPhotoControls) {
                                     showPhotoControls = false
@@ -5275,9 +5277,9 @@ fun PersonalVaultScreen(
                     }
                     .pointerInput(photo.id, displayedPhotos.size) {
                         var totalHorizontalDrag = 0f
-                        androidx.compose.foundation.gestures.detectHorizontalDragGestures(
+                        detectHorizontalDragGestures(
                             onDragStart = { totalHorizontalDrag = 0f },
-                            onHorizontalDrag = { _, dragAmount: Float ->
+                            onHorizontalDrag = { _, dragAmount ->
                                 if (photoScale <= 1.05f) {
                                     totalHorizontalDrag += dragAmount
                                 }
