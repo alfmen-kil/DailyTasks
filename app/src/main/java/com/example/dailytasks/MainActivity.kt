@@ -1576,7 +1576,7 @@ fun TaskTrackerApp() {
     var activePayoutSyncId by remember { mutableStateOf(prefs.getString("active_payout_sync_id", "") ?: "") }
 
     var showSupabaseSettings by remember { mutableStateOf(false) }
-    var showPersonalVault by remember { mutableStateOf(false) }
+    var showPersonalVault by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var showServiceMenu by remember { mutableStateOf(false) }
     var lastReadChatTime by remember {
         mutableLongStateOf(prefs.getLong(if (isSponsorRole) "last_read_chat_sponsor" else "last_read_chat_client", 0L))
@@ -4705,6 +4705,29 @@ object VaultCryptoManager {
         }
     }
 
+    fun rotateEncryptedPhoto90(context: Context, fileName: String): Boolean {
+        return try {
+            val file = File(getVaultDir(context), fileName)
+            if (!file.exists()) return false
+            val plainBytes = decryptBytes(file.readBytes())
+            val bmp = BitmapFactory.decodeByteArray(plainBytes, 0, plainBytes.size) ?: return false
+            val matrix = android.graphics.Matrix().apply { postRotate(90f) }
+            val rotated = android.graphics.Bitmap.createBitmap(
+                bmp, 0, 0, bmp.width, bmp.height, matrix, true
+            )
+            if (rotated !== bmp) {
+                bmp.recycle()
+            }
+            val out = ByteArrayOutputStream()
+            rotated.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out)
+            rotated.recycle()
+            file.writeBytes(encryptBytes(out.toByteArray()))
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun exportPhotoToPublicGallery(
         context: Context,
         fileName: String,
@@ -4829,7 +4852,8 @@ fun PersonalVaultScreen(
         window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
 
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP && !isPickingMedia) {
+            val isRotating = (context as? android.app.Activity)?.isChangingConfigurations == true
+            if (event == Lifecycle.Event.ON_STOP && !isPickingMedia && !isRotating) {
                 onClose()
             }
         }
@@ -4861,6 +4885,7 @@ fun PersonalVaultScreen(
     var photoOffsetX by remember(fullscreenPhoto?.id) { mutableStateOf(0f) }
     var photoOffsetY by remember(fullscreenPhoto?.id) { mutableStateOf(0f) }
     var showMoveFolderDialog by remember { mutableStateOf(false) }
+    var photoBitmapVersion by remember { mutableIntStateOf(0) }
 
     fun copyWithAutoClear(label: String, secretText: String, isPassword: Boolean) {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -5174,8 +5199,8 @@ fun PersonalVaultScreen(
                             modifier = Modifier.fillMaxSize()
                         ) {
                             items(displayedPhotos, key = { it.id }) { photo ->
-                                var bmp by remember(photo.id) { mutableStateOf<android.graphics.Bitmap?>(null) }
-                                LaunchedEffect(photo.id) {
+                                var bmp by remember(photo.id, photoBitmapVersion) { mutableStateOf<android.graphics.Bitmap?>(null) }
+                                LaunchedEffect(photo.id, photoBitmapVersion) {
                                     bmp = withContext(Dispatchers.IO) {
                                         VaultCryptoManager.decryptPhotoBitmap(context, photo.fileName)
                                     }
@@ -5206,8 +5231,8 @@ fun PersonalVaultScreen(
     }
 
     fullscreenPhoto?.let { photo ->
-        var fullBmp by remember(photo.id) { mutableStateOf<android.graphics.Bitmap?>(null) }
-        LaunchedEffect(photo.id) {
+        var fullBmp by remember(photo.id, photoBitmapVersion) { mutableStateOf<android.graphics.Bitmap?>(null) }
+        LaunchedEffect(photo.id, photoBitmapVersion) {
             fullBmp = withContext(Dispatchers.IO) {
                 VaultCryptoManager.decryptPhotoBitmap(context, photo.fileName)
             }
@@ -5286,10 +5311,18 @@ fun PersonalVaultScreen(
                     ) {
                         Button(
                             onClick = {
-                                photoRotation = (photoRotation + 90f) % 360f
-                                photoScale = 1f
-                                photoOffsetX = 0f
-                                photoOffsetY = 0f
+                                MainScope().launch {
+                                    val rotatedOk = withContext(Dispatchers.IO) {
+                                        VaultCryptoManager.rotateEncryptedPhoto90(context, photo.fileName)
+                                    }
+                                    if (rotatedOk) {
+                                        photoRotation = 0f
+                                        photoScale = 1f
+                                        photoOffsetX = 0f
+                                        photoOffsetY = 0f
+                                        photoBitmapVersion++
+                                    }
+                                }
                             },
                             modifier = Modifier.weight(1f)
                         ) {
@@ -5593,5 +5626,4 @@ fun PersonalVaultScreen(
         )
     }
 }
-
 
