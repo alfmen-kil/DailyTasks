@@ -1934,7 +1934,14 @@ fun TaskTrackerApp() {
                         val partnerId = if (isSponsorRole) "presence_client" else "presence_sponsor"
                         val partnerName = if (isSponsorRole) "Клиент" else "Спонсор"
                         val partnerRec = syncRecords.firstOrNull { it.id == partnerId }
-                        val isPartnerOnline = partnerRec != null && (nowMillis - partnerRec.createdAt) <= 45_000L
+                        val partnerServerTs = partnerRec?.createdAt ?: 0L
+                        var lastSeenServerTs by remember(partnerId) { mutableLongStateOf(0L) }
+                        var localSeenAt by remember(partnerId) { mutableLongStateOf(0L) }
+                        if (partnerServerTs > 0L && partnerServerTs != lastSeenServerTs) {
+                            lastSeenServerTs = partnerServerTs
+                            localSeenAt = System.currentTimeMillis()
+                        }
+                        val isPartnerOnline = localSeenAt > 0L && (nowMillis - localSeenAt) <= 60_000L
                         val partnerBattery = partnerRec?.rewardRub
 
                         Column {
