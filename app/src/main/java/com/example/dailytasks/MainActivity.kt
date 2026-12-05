@@ -2090,51 +2090,48 @@ fun TaskTrackerApp() {
                 }
                 val chatTabTitle = if (unreadChatCount > 0) "Чат ($unreadChatCount)" else "Чат"
 
-                TabRow(selectedTabIndex = selectedTab.coerceIn(0, 2)) {
-                    if (!isSponsorRole) {
-                        Tab(
-                            selected = selectedTab == 0,
-                            onClick = { selectedTab = 0 },
-                            text = { Text("Мои", fontWeight = FontWeight.SemiBold) }
-                        )
-                        Tab(
-                            selected = selectedTab == 1,
-                            onClick = { selectedTab = 1 },
-                            text = {
-                                val pendingReviewCount = allTasks.count { it.hasReportForReview }
-                                val label = if (pendingReviewCount > 0) "Дистанц. ($pendingReviewCount)" else "Дистанц."
-                                Text(label, fontWeight = FontWeight.SemiBold)
-                            }
-                        )
-                        Tab(
-                            selected = selectedTab == 2,
-                            onClick = { selectedTab = 2 },
-                            text = { Text(chatTabTitle, fontWeight = FontWeight.SemiBold) }
-                        )
-                    } else {
-                        Tab(
-                            selected = selectedTab == 0,
-                            onClick = { selectedTab = 0 },
-                            text = {
-                                val activeCount = syncRecords.count {
-                                    it.itemType == "remote_task" &&
-                                        it.status == "active" &&
-                                        (it.timerEndAt <= 0L || nowMillis < it.timerEndAt)
-                                }
-                                val label = if (activeCount > 0) "Задания ($activeCount)" else "Задания"
-                                Text(label, fontWeight = FontWeight.SemiBold)
-                            }
-                        )
-                        Tab(
-                            selected = selectedTab == 1,
-                            onClick = { selectedTab = 1 },
-                            text = { Text("Золотая / Выплаты", fontWeight = FontWeight.SemiBold) }
-                        )
-                        Tab(
-                            selected = selectedTab == 2,
-                            onClick = { selectedTab = 2 },
-                            text = { Text(chatTabTitle, fontWeight = FontWeight.SemiBold) }
-                        )
+                val tabTitles = if (!isSponsorRole) {
+                    val pendingReviewCount = allTasks.count { it.hasReportForReview }
+                    val remoteLabel = if (pendingReviewCount > 0) "Дистанц. ($pendingReviewCount)" else "Дистанц."
+                    listOf("Мои", remoteLabel, chatTabTitle)
+                } else {
+                    val activeCount = syncRecords.count {
+                        it.itemType == "remote_task" &&
+                            it.status == "active" &&
+                            (it.timerEndAt <= 0L || nowMillis < it.timerEndAt)
+                    }
+                    val tasksLabel = if (activeCount > 0) "Задания ($activeCount)" else "Задания"
+                    listOf(tasksLabel, "Выплаты", chatTabTitle)
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    tabTitles.forEachIndexed { index, title ->
+                        val isSelected = selectedTab == index
+                        Button(
+                            onClick = { selectedTab = index },
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                contentColor = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                            ),
+                            elevation = ButtonDefaults.buttonElevation(
+                                defaultElevation = if (isSelected) 3.dp else 0.dp
+                            ),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = title,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
                     }
                 }
             }
