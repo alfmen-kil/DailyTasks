@@ -4846,7 +4846,7 @@ fun authenticateForVault(
 
     prompt.authenticate(promptInfo)
 }
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun PersonalVaultScreen(
     isPickingMedia: Boolean,
@@ -5277,7 +5277,7 @@ fun PersonalVaultScreen(
                         var totalHorizontalDrag = 0f
                         androidx.compose.foundation.gestures.detectHorizontalDragGestures(
                             onDragStart = { totalHorizontalDrag = 0f },
-                            onHorizontalDrag = { _, dragAmount ->
+                            onHorizontalDrag = { _, dragAmount: Float ->
                                 if (photoScale <= 1.05f) {
                                     totalHorizontalDrag += dragAmount
                                 }
