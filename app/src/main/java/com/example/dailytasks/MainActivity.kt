@@ -2849,131 +2849,231 @@ fun TaskTrackerApp() {
         val photoUrl = task.remotePhotoUrl
         val syncId = task.remoteSyncId
 
-        AlertDialog(
-            onDismissRequest = { taskForReportReview = null },
-            title = { Text("Проверка: ${task.title}") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (task.description.isNotBlank()) {
-                        Text(task.description, style = MaterialTheme.typography.bodySmall)
-                    }
+        var downloadedBitmap by remember(photoUrl) { mutableStateOf<android.graphics.Bitmap?>(null) }
+        var isFullscreenReportPhoto by remember(task.id, photoUrl) { mutableStateOf(false) }
+        var reportPhotoRotation by remember(task.id, photoUrl) { mutableStateOf(0f) }
+        var reportPhotoScale by remember(task.id, photoUrl) { mutableStateOf(1f) }
+        var reportPhotoOffsetX by remember(task.id, photoUrl) { mutableStateOf(0f) }
+        var reportPhotoOffsetY by remember(task.id, photoUrl) { mutableStateOf(0f) }
 
-                    if (!locUrl.isNullOrBlank() || !coordsText.isNullOrBlank()) {
-                        val mapPoints = remember(coordsText, locUrl) {
-                            parseCoordinatesList(coordsText, locUrl)
-                        }
-                        if (!coordsText.isNullOrBlank()) {
-                            Text(
-                                text = "Координаты: $coordsText",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (mapPoints.isNotEmpty()) {
-                            EmbeddedOsmMap(points = mapPoints)
-                        } else {
-                            Text(
-                                text = "Не удалось распознать координаты на карте",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error
-                            )
-                        }
+        if (!photoUrl.isNullOrEmpty()) {
+            LaunchedEffect(photoUrl) {
+                downloadedBitmap = withContext(Dispatchers.IO) {
+                    try {
+                        URL(photoUrl).openStream().use { BitmapFactory.decodeStream(it) }
+                    } catch (_: Exception) {
+                        null
                     }
-
-                    if (!photoUrl.isNullOrEmpty()) {
-                        var downloadedBitmap by remember(photoUrl) { mutableStateOf<android.graphics.Bitmap?>(null) }
-                        LaunchedEffect(photoUrl) {
-                            downloadedBitmap = withContext(Dispatchers.IO) {
-                                try {
-                                    URL(photoUrl).openStream().use { BitmapFactory.decodeStream(it) }
-                                } catch (_: Exception) {
-                                    null
-                                }
-                            }
-                        }
-                        if (downloadedBitmap != null) {
-                            Image(
-                                bitmap = downloadedBitmap!!.asImageBitmap(),
-                                contentDescription = "Фотоотчёт спонсора",
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 260.dp)
-                                    .clip(RoundedCornerShape(12.dp)),
-                                contentScale = ContentScale.Fit
-                            )
-                        } else {
-                            Text("Загрузка фотоотчёта...", style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-
-                    Text(
-                        text = "Одобрить (+$baseReward ₽) или не одобрить (+$rejectReward ₽)?",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val updated = allTasks.map {
-                            if (it.id == task.id) {
-                                it.copy(
-                                    isCompleted = true,
-                                    chosenRewardRub = baseReward,
-                                    scheduledTargetAt = 0L
-                                )
-                            } else it
-                        }
-                        saveAll(totalBalanceRub + baseReward, updated)
-                        val sbUrl = prefs.getString("sb_url", "") ?: ""
-                        val sbKey = prefs.getString("sb_key", "") ?: ""
-                        if (!syncId.isNullOrBlank() && sbUrl.isNotBlank() && sbKey.isNotBlank()) {
-                            MainScope().launch(Dispatchers.IO) {
-                                supabasePatchRecord(
-                                    sbUrl, sbKey, syncId,
-                                    JSONObject().put("status", "approved").put("reward_rub", baseReward)
-                                )
-                            }
-                        }
-                        taskForReportReview = null
-                    }
-                ) {
-                    Text("Одобрить (+$baseReward ₽)")
-                }
-            },
-            dismissButton = {
-                Button(
-                    onClick = {
-                        val updated = allTasks.map {
-                            if (it.id == task.id) {
-                                it.copy(
-                                    isCompleted = true,
-                                    chosenRewardRub = rejectReward,
-                                    scheduledTargetAt = 0L
-                                )
-                            } else it
-                        }
-                        saveAll(totalBalanceRub + rejectReward, updated)
-                        val sbUrl = prefs.getString("sb_url", "") ?: ""
-                        val sbKey = prefs.getString("sb_key", "") ?: ""
-                        if (!syncId.isNullOrBlank() && sbUrl.isNotBlank() && sbKey.isNotBlank()) {
-                            MainScope().launch(Dispatchers.IO) {
-                                supabasePatchRecord(
-                                    sbUrl, sbKey, syncId,
-                                    JSONObject().put("status", "rejected").put("reward_rub", rejectReward)
-                                )
-                            }
-                        }
-                        taskForReportReview = null
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error
-                    )
-                ) {
-                    Text("Не одобрить (+$rejectReward ₽)")
                 }
             }
-        )
+        }
+
+        if (isFullscreenReportPhoto && downloadedBitmap != null) {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = Color.Black
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    val transformState = rememberTransformableState { zoomChange, panChange, _ ->
+                        reportPhotoScale = (reportPhotoScale * zoomChange).coerceIn(1f, 5f)
+                        if (reportPhotoScale > 1f) {
+                            reportPhotoOffsetX += panChange.x
+                            reportPhotoOffsetY += panChange.y
+                        } else {
+                            reportPhotoOffsetX = 0f
+                            reportPhotoOffsetY = 0f
+                        }
+                    }
+                    Image(
+                        bitmap = downloadedBitmap!!.asImageBitmap(),
+                        contentDescription = "Фотоотчёт спонсора во весь экран",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer(
+                                scaleX = reportPhotoScale,
+                                scaleY = reportPhotoScale,
+                                translationX = reportPhotoOffsetX,
+                                translationY = reportPhotoOffsetY,
+                                rotationZ = reportPhotoRotation
+                            )
+                            .transformable(state = transformState)
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color.Black.copy(alpha = 0.65f))
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .align(Alignment.TopCenter),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = task.title,
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { isFullscreenReportPhoto = false }) {
+                            Text("Закрыть", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color.Black.copy(alpha = 0.75f))
+                            .padding(horizontal = 12.dp, vertical = 12.dp)
+                            .align(Alignment.BottomCenter),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                reportPhotoRotation = (reportPhotoRotation + 90f) % 360f
+                                reportPhotoScale = 1f
+                                reportPhotoOffsetX = 0f
+                                reportPhotoOffsetY = 0f
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Повернуть 90°")
+                        }
+                        OutlinedButton(
+                            onClick = { isFullscreenReportPhoto = false },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("К проверке")
+                        }
+                    }
+                }
+            }
+        } else {
+            AlertDialog(
+                onDismissRequest = { taskForReportReview = null },
+                title = { Text("Проверка: ${task.title}") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (task.description.isNotBlank()) {
+                            Text(task.description, style = MaterialTheme.typography.bodySmall)
+                        }
+
+                        if (!locUrl.isNullOrBlank() || !coordsText.isNullOrBlank()) {
+                            val mapPoints = remember(coordsText, locUrl) {
+                                parseCoordinatesList(coordsText, locUrl)
+                            }
+                            if (!coordsText.isNullOrBlank()) {
+                                Text(
+                                    text = "Координаты: $coordsText",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (mapPoints.isNotEmpty()) {
+                                EmbeddedOsmMap(points = mapPoints)
+                            } else {
+                                Text(
+                                    text = "Не удалось распознать координаты на карте",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+
+                        if (!photoUrl.isNullOrEmpty()) {
+                            if (downloadedBitmap != null) {
+                                Image(
+                                    bitmap = downloadedBitmap!!.asImageBitmap(),
+                                    contentDescription = "Фотоотчёт спонсора",
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 260.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { isFullscreenReportPhoto = true },
+                                    contentScale = ContentScale.Fit
+                                )
+                                OutlinedButton(
+                                    onClick = { isFullscreenReportPhoto = true },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Во весь экран и поворот")
+                                }
+                            } else {
+                                Text("Загрузка фотоотчёта...", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+
+                        Text(
+                            text = "Одобрить (+$baseReward ₽) или не одобрить (+$rejectReward ₽)?",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val updated = allTasks.map {
+                                if (it.id == task.id) {
+                                    it.copy(
+                                        isCompleted = true,
+                                        chosenRewardRub = baseReward,
+                                        scheduledTargetAt = 0L
+                                    )
+                                } else it
+                            }
+                            saveAll(totalBalanceRub + baseReward, updated)
+                            val sbUrl = prefs.getString("sb_url", "") ?: ""
+                            val sbKey = prefs.getString("sb_key", "") ?: ""
+                            if (!syncId.isNullOrBlank() && sbUrl.isNotBlank() && sbKey.isNotBlank()) {
+                                MainScope().launch(Dispatchers.IO) {
+                                    supabasePatchRecord(
+                                        sbUrl, sbKey, syncId,
+                                        JSONObject().put("status", "approved").put("reward_rub", baseReward)
+                                    )
+                                }
+                            }
+                            taskForReportReview = null
+                        }
+                    ) {
+                        Text("Одобрить (+$baseReward ₽)")
+                    }
+                },
+                dismissButton = {
+                    Button(
+                        onClick = {
+                            val updated = allTasks.map {
+                                if (it.id == task.id) {
+                                    it.copy(
+                                        isCompleted = true,
+                                        chosenRewardRub = rejectReward,
+                                        scheduledTargetAt = 0L
+                                    )
+                                } else it
+                            }
+                            saveAll(totalBalanceRub + rejectReward, updated)
+                            val sbUrl = prefs.getString("sb_url", "") ?: ""
+                            val sbKey = prefs.getString("sb_key", "") ?: ""
+                            if (!syncId.isNullOrBlank() && sbUrl.isNotBlank() && sbKey.isNotBlank()) {
+                                MainScope().launch(Dispatchers.IO) {
+                                    supabasePatchRecord(
+                                        sbUrl, sbKey, syncId,
+                                        JSONObject().put("status", "rejected").put("reward_rub", rejectReward)
+                                    )
+                                }
+                            }
+                            taskForReportReview = null
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error
+                        )
+                    ) {
+                        Text("Не одобрить (+$rejectReward ₽)")
+                    }
+                }
+            )
+        }
     }
 
     taskForUndo?.let { task ->
