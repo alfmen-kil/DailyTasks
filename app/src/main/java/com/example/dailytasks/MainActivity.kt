@@ -4336,6 +4336,42 @@ object VaultCryptoManager {
                 rawImageBytes
             }
 
+                        val id = UUID.randomUUID().toString()
+            val fileName = "vimg_${System.currentTimeMillis()}_${id.take(6)}.enc"
+            val encrypted = encryptBytes(finalBytes)
+            File(getVaultDir(context), fileName).writeBytes(encrypted)
+            val meta = VaultPhotoMeta(id = id, fileName = fileName, createdAt = System.currentTimeMillis())
+            val updated = listOf(meta) + loadPhotoList(context)
+            savePhotoIndex(context, updated)
+            meta
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun addEncryptedPhotoFromUri(context: Context, uri: Uri): VaultPhotoMeta? {
+        return try {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, opts)
+            }
+            var sample = 1
+            while (opts.outWidth / sample > 1600 || opts.outHeight / sample > 1600) {
+                sample *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val bmp = context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, decodeOpts)
+            }
+            val finalBytes = if (bmp != null) {
+                val out = ByteArrayOutputStream()
+                bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, out)
+                bmp.recycle()
+                out.toByteArray()
+            } else {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+            }
+
             val id = UUID.randomUUID().toString()
             val fileName = "vimg_${System.currentTimeMillis()}_${id.take(6)}.enc"
             val encrypted = encryptBytes(finalBytes)
@@ -4350,6 +4386,7 @@ object VaultCryptoManager {
     }
 
     fun decryptPhotoBitmap(context: Context, fileName: String): android.graphics.Bitmap? {
+
         return try {
             val file = File(getVaultDir(context), fileName)
             if (!file.exists()) return null
