@@ -384,35 +384,54 @@ suspend fun getVerifiedGpsCoordinates(context: Context): Result<Pair<String, Str
     val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
         ?: return Result.failure(Exception("Служба геолокации недоступна"))
 
-    if (!lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-        return Result.failure(Exception("Включите GPS (Геолокацию) в шторке телефона!"))
+    val isGpsOn = lm.isProviderEnabled(LocationManager.GPS_PROVIDER)
+    val isNetOn = lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+    if (!isGpsOn && !isNetOn) {
+        return Result.failure(Exception("Включите Геолокацию (GPS) в шторке телефона!"))
     }
 
-    // 1. Сначала проверяем, нет ли в кэше совсем свежего (не старше 15 сек) и точного (до 50 м) GPS-сигнала
-    val recentGps = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+    val activeProviders = buildList {
+        if (isGpsOn) add(LocationManager.GPS_PROVIDER)
+        if (isNetOn) add(LocationManager.NETWORK_PROVIDER)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && lm.allProviders.contains(LocationManager.FUSED_PROVIDER)) {
+            add(LocationManager.FUSED_PROVIDER)
+        }
+    }
+
+    // 1. Проверяем свежую точку из кэша всех доступных провайдеров (например, если только что открывали Яндекс.Карты)
     val now = System.currentTimeMillis()
-    if (recentGps != null &&
-        (now - recentGps.time) <= 15_000L &&
-        recentGps.hasAccuracy() &&
-        recentGps.accuracy <= 50f &&
-        (recentGps.latitude != 0.0 || recentGps.longitude != 0.0)
-    ) {
-        val coordsDisplay = String.format(Locale.US, "%.6f, %.6f", recentGps.latitude, recentGps.longitude)
-        return Result.success(Pair(coordsDisplay, buildYandexMapsUrl(recentGps.latitude, recentGps.longitude)))
+    var freshestCached: android.location.Location? = null
+    for (p in activeProviders) {
+        val loc = try { lm.getLastKnownLocation(p) } catch (_: Exception) { null }
+        if (loc != null &&
+            (loc.latitude != 0.0 || loc.longitude != 0.0) &&
+            (now - loc.time) <= 60_000L &&
+            (!loc.hasAccuracy() || loc.accuracy <= 80f)
+        ) {
+            if (freshestCached == null || loc.time > freshestCached.time) {
+                freshestCached = loc
+            }
+        }
+    }
+    if (freshestCached != null) {
+        val coordsDisplay = String.format(Locale.US, "%.6f, %.6f", freshestCached.latitude, freshestCached.longitude)
+        return Result.success(Pair(coordsDisplay, buildYandexMapsUrl(freshestCached.latitude, freshestCached.longitude)))
     }
 
-    // 2. Иначе запрашиваем живой сигнал со спутников (ждём до 12 секунд)
+    // 2. Запрашиваем живые координаты параллельно от спутников GPS и сети/Wi-Fi (ждём до 12 секунд)
     var bestReceived: android.location.Location? = null
     val freshLocation = kotlinx.coroutines.withTimeoutOrNull(12_000L) {
         kotlinx.coroutines.suspendCancellableCoroutine<android.location.Location> { cont ->
             val listener = object : android.location.LocationListener {
                 override fun onLocationChanged(location: android.location.Location) {
                     if (location.latitude == 0.0 && location.longitude == 0.0) return
-                    if (bestReceived == null || location.accuracy < (bestReceived?.accuracy ?: Float.MAX_VALUE)) {
+                    val currentBestAcc = bestReceived?.accuracy ?: Float.MAX_VALUE
+                    val newAcc = if (location.hasAccuracy()) location.accuracy else 50f
+                    if (bestReceived == null || newAcc < currentBestAcc) {
                         bestReceived = location
                     }
-                    // Принимаем сигнал, как только точность GPS стала лучше 65 метров
-                    if (location.hasAccuracy() && location.accuracy <= 65f) {
+                    // Принимаем координату, как только точность стала лучше 80 метров
+                    if (newAcc <= 80f) {
                         lm.removeUpdates(this)
                         if (cont.isActive) {
                             cont.resumeWith(Result.success(location))
@@ -425,18 +444,23 @@ suspend fun getVerifiedGpsCoordinates(context: Context): Result<Pair<String, Str
                 override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
             }
 
-            try {
-                lm.requestLocationUpdates(
-                    LocationManager.GPS_PROVIDER,
-                    500L,
-                    0f,
-                    listener,
-                    android.os.Looper.getMainLooper()
-                )
-            } catch (e: Exception) {
-                if (cont.isActive) {
-                    cont.resumeWith(Result.failure(e))
+            var subscribedAny = false
+            for (p in activeProviders) {
+                try {
+                    lm.requestLocationUpdates(
+                        p,
+                        500L,
+                        0f,
+                        listener,
+                        android.os.Looper.getMainLooper()
+                    )
+                    subscribedAny = true
+                } catch (_: Exception) {
                 }
+            }
+
+            if (!subscribedAny && cont.isActive) {
+                cont.resumeWith(Result.failure(Exception("Не удалось запустить поиск геопозиции")))
             }
 
             cont.invokeOnCancellation {
@@ -448,10 +472,10 @@ suspend fun getVerifiedGpsCoordinates(context: Context): Result<Pair<String, Str
     val finalLoc = freshLocation ?: bestReceived
     return when {
         finalLoc == null -> {
-            Result.failure(Exception("Спутники GPS не найдены. Подойдите к окну или выйдите на улицу"))
+            Result.failure(Exception("Не удалось определить геопозицию. Включите Wi-Fi и GPS или подойдите к окну"))
         }
-        finalLoc.hasAccuracy() && finalLoc.accuracy > 100f -> {
-            Result.failure(Exception("Слишком слабый сигнал GPS (погрешность ${finalLoc.accuracy.toInt()} м). Попробуйте ещё раз"))
+        finalLoc.hasAccuracy() && finalLoc.accuracy > 150f -> {
+            Result.failure(Exception("Слишком слабый сигнал (погрешность ${finalLoc.accuracy.toInt()} м). Попробуйте ещё раз"))
         }
         else -> {
             val coordsDisplay = String.format(Locale.US, "%.6f, %.6f", finalLoc.latitude, finalLoc.longitude)
@@ -652,10 +676,29 @@ class TimerAlertReceiver : BroadcastReceiver() {
                     val sbUrl = prefs.getString("sb_url", "") ?: ""
                     val sbKey = prefs.getString("sb_key", "") ?: ""
 
-                    // Проверяем в Supabase, не успел ли Спонсор уже сдать отчёт
+                    // Проверяем в Supabase, не успел ли Спонсор уже сдать отчёт или отменить из-за сбоя GPS
                     if (!syncId.isNullOrBlank() && sbUrl.isNotBlank() && sbKey.isNotBlank()) {
                         val serverRecords = supabaseFetchAllRecords(sbUrl, sbKey)
                         val serverRec = serverRecords.firstOrNull { it.id == syncId }
+                        if (serverRec != null && serverRec.status == "gps_failed") {
+                            val updated = allTasks.map {
+                                if (it.id == target.id) {
+                                    it.copy(
+                                        timerEndAt = 0L,
+                                        activeTimerMinutes = null,
+                                        chosenRewardRub = null,
+                                        scheduledTargetAt = 0L,
+                                        remoteSyncId = null,
+                                        remotePhotoUrl = null,
+                                        remoteLocationUrl = null,
+                                        remoteCoordinatesText = null,
+                                        isRemoteSeen = false
+                                    )
+                                } else it
+                            }
+                            saveAllTasks(prefs, updated)
+                            return@launch
+                        }
                         if (serverRec != null && (serverRec.status == "submitted" || serverRec.status == "approved")) {
                             val updated = allTasks.map {
                                 if (it.id == target.id) {
@@ -1210,8 +1253,37 @@ class SyncForegroundService : android.app.Service() {
 
                     val records = supabaseFetchAllRecords(sbUrl, sbKey)
                     if (records.isNotEmpty()) {
-                        // Если мы Клиент — сразу сохраняем пришедшие отчёты в память и отменяем будильник просрочки
+                        // Если мы Клиент — обрабатываем сбои GPS и сданные отчёты в фоне
                         if (!isSponsor) {
+                            val failedGpsIds = records
+                                .filter { it.itemType == "remote_task" && it.status == "gps_failed" }
+                                .map { it.id }
+                                .toSet()
+                            if (failedGpsIds.isNotEmpty()) {
+                                val localTasks = loadOrInitAllTasks(this@SyncForegroundService, prefs)
+                                var resetChanged = false
+                                val updatedLocal = localTasks.map { task ->
+                                    if (task.remoteSyncId in failedGpsIds && !task.isCompleted) {
+                                        resetChanged = true
+                                        scheduleTaskTimerAlarm(this@SyncForegroundService, task, 0, 0, 0L)
+                                        task.copy(
+                                            timerEndAt = 0L,
+                                            activeTimerMinutes = null,
+                                            chosenRewardRub = null,
+                                            scheduledTargetAt = 0L,
+                                            remoteSyncId = null,
+                                            remotePhotoUrl = null,
+                                            remoteLocationUrl = null,
+                                            remoteCoordinatesText = null,
+                                            isRemoteSeen = false
+                                        )
+                                    } else task
+                                }
+                                if (resetChanged) {
+                                    saveAllTasks(prefs, updatedLocal)
+                                }
+                            }
+
                             val submittedRecs = records.filter { it.itemType == "remote_task" && it.status == "submitted" }
                             if (submittedRecs.isNotEmpty()) {
                                 val localTasks = loadOrInitAllTasks(this@SyncForegroundService, prefs)
@@ -1572,6 +1644,37 @@ fun TaskTrackerApp() {
                         }
                     }
 
+                    val failedGpsIds = records
+                        .filter { it.itemType == "remote_task" && it.status == "gps_failed" }
+                        .map { it.id }
+                        .toSet()
+
+                    if (failedGpsIds.isNotEmpty()) {
+                        for (t in currentList) {
+                            if (t.remoteSyncId in failedGpsIds && !t.isCompleted) {
+                                scheduleTaskTimerAlarm(context, t, 0, 0, 0L)
+                                listChanged = true
+                            }
+                        }
+                        if (listChanged) {
+                            currentList = currentList.map {
+                                if (it.remoteSyncId in failedGpsIds && !it.isCompleted) {
+                                    it.copy(
+                                        timerEndAt = 0L,
+                                        activeTimerMinutes = null,
+                                        chosenRewardRub = null,
+                                        scheduledTargetAt = 0L,
+                                        remoteSyncId = null,
+                                        remotePhotoUrl = null,
+                                        remoteLocationUrl = null,
+                                        remoteCoordinatesText = null,
+                                        isRemoteSeen = false
+                                    )
+                                } else it
+                            }
+                        }
+                    }
+
                     val submittedRecs = records.filter { it.itemType == "remote_task" && it.status == "submitted" }
                     for (sRec in submittedRecs) {
                         val targetTask = currentList.firstOrNull { it.remoteSyncId == sRec.id && !it.isCompleted && !it.hasReportForReview }
@@ -1595,21 +1698,36 @@ fun TaskTrackerApp() {
 
                     val diskTasks = loadOrInitAllTasks(context, prefs)
                     for (dTask in diskTasks) {
-                        if (dTask.hasReportForReview) {
-                            val memTask = currentList.firstOrNull { it.id == dTask.id && !it.isCompleted && !it.hasReportForReview }
-                            if (memTask != null) {
-                                currentList = currentList.map {
-                                    if (it.id == dTask.id) {
-                                        it.copy(
-                                            timerEndAt = 0L,
-                                            remotePhotoUrl = dTask.remotePhotoUrl,
-                                            remoteLocationUrl = dTask.remoteLocationUrl,
-                                            remoteCoordinatesText = dTask.remoteCoordinatesText
-                                        )
-                                    } else it
-                                }
-                                listChanged = true
+                        val memTask = currentList.firstOrNull { it.id == dTask.id && !it.isCompleted && !it.hasReportForReview }
+                        if (memTask != null && dTask.hasReportForReview) {
+                            currentList = currentList.map {
+                                if (it.id == dTask.id) {
+                                    it.copy(
+                                        timerEndAt = 0L,
+                                        remotePhotoUrl = dTask.remotePhotoUrl,
+                                        remoteLocationUrl = dTask.remoteLocationUrl,
+                                        remoteCoordinatesText = dTask.remoteCoordinatesText
+                                    )
+                                } else it
                             }
+                            listChanged = true
+                        } else if (memTask != null && memTask.remoteSyncId != null && dTask.remoteSyncId == null && !dTask.isCompleted) {
+                            currentList = currentList.map {
+                                if (it.id == dTask.id) {
+                                    it.copy(
+                                        timerEndAt = 0L,
+                                        activeTimerMinutes = null,
+                                        chosenRewardRub = null,
+                                        scheduledTargetAt = 0L,
+                                        remoteSyncId = null,
+                                        remotePhotoUrl = null,
+                                        remoteLocationUrl = null,
+                                        remoteCoordinatesText = null,
+                                        isRemoteSeen = false
+                                    )
+                                } else it
+                            }
+                            listChanged = true
                         }
                     }
 
@@ -2995,6 +3113,7 @@ fun SponsorTasksScreen(
                     rec.status == "approved" -> "Одобрено (+${rec.rewardRub} ₽)"
                     rec.status == "rejected" -> "Отклонено (x2: +${rec.rewardRub} ₽)"
                     rec.status == "cancelled" -> "Отменено Клиентом"
+                    rec.status == "gps_failed" -> "Отменено (нет сигнала GPS)"
                     else -> rec.status
                 }
 
@@ -3081,13 +3200,42 @@ fun SponsorTasksScreen(
                                             val gpsRes = getVerifiedGpsCoordinates(context)
                                             val gps = gpsRes.getOrNull()
                                             if (gps == null) {
+                                                val errReason = gpsRes.exceptionOrNull()?.message ?: "Не удалось определить геопозицию (GPS)"
+                                                if (sbUrl.isNotBlank() && sbKey.isNotBlank()) {
+                                                    val cancelledOnServer = withContext(Dispatchers.IO) {
+                                                        supabasePatchRecord(
+                                                            sbUrl, sbKey, rec.id,
+                                                            JSONObject().put("status", "gps_failed")
+                                                        )
+                                                    }
+                                                    if (cancelledOnServer) {
+                                                        onRecordUpdated(rec.copy(status = "gps_failed"))
+                                                        val warnMsg = SyncRecord(
+                                                            id = "msg_${UUID.randomUUID()}",
+                                                            itemType = "chat",
+                                                            title = "Спонсор",
+                                                            description = "⚠️ Задание «${rec.title}» автоматически отменено: не удалось определить GPS ($errReason).",
+                                                            rewardRub = 0,
+                                                            timerOptions = "",
+                                                            expectsLocation = false,
+                                                            isScheduled = false,
+                                                            scheduledTargetAt = 0L,
+                                                            timerEndAt = 0L,
+                                                            status = "sent",
+                                                            photoUrl = "",
+                                                            locationUrl = "",
+                                                            coordinatesText = "",
+                                                            payoutDetails = "",
+                                                            createdAt = System.currentTimeMillis()
+                                                        )
+                                                        withContext(Dispatchers.IO) {
+                                                            supabaseInsertRecord(sbUrl, sbKey, warnMsg)
+                                                        }
+                                                    }
+                                                }
                                                 isUploading = false
                                                 activeUploadTaskId = null
-                                                Toast.makeText(
-                                                    context,
-                                                    gpsRes.exceptionOrNull()?.message ?: "Не удалось поймать сигнал GPS",
-                                                    Toast.LENGTH_LONG
-                                                ).show()
+                                                Toast.makeText(context, "$errReason. Задание отменено у Клиента", Toast.LENGTH_LONG).show()
                                                 return@launch
                                             }
                                             val ok = withContext(Dispatchers.IO) {
