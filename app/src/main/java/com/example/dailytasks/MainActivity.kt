@@ -107,6 +107,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -1419,9 +1424,12 @@ class MainActivity : FragmentActivity() {
     companion object {
         const val REQ_VAULT_CAMERA = 2001
         const val REQ_VAULT_GALLERY = 2002
+        const val REQ_VAULT_DELETE_ORIGINALS = 2004
         var pendingVaultCameraFile: File? = null
+        var pendingVaultTargetFolder: String = "Общие"
         var vaultIsPickingMediaState = mutableStateOf(false)
         var vaultPhotosVersionState = mutableIntStateOf(0)
+        var pendingDeleteOriginalUrisState = mutableStateOf<List<Uri>>(emptyList())
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -1452,17 +1460,18 @@ class MainActivity : FragmentActivity() {
         if (requestCode == REQ_VAULT_CAMERA) {
             vaultIsPickingMediaState.value = false
             val file = pendingVaultCameraFile
+            val targetFolder = pendingVaultTargetFolder
             pendingVaultCameraFile = null
             if (resultCode == RESULT_OK && file != null && file.exists()) {
                 MainScope().launch {
                     val added = withContext(Dispatchers.IO) {
                         val bytes = file.readBytes()
                         file.delete()
-                        VaultCryptoManager.addEncryptedPhotoFromBytes(this@MainActivity, bytes)
+                        VaultCryptoManager.addEncryptedPhotoFromBytes(this@MainActivity, bytes, targetFolder)
                     }
                     if (added != null) {
                         vaultPhotosVersionState.intValue++
-                        Toast.makeText(this@MainActivity, "Фото зашифровано и добавлено в сейф", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this@MainActivity, "Фото зашифровано в «$targetFolder»", Toast.LENGTH_SHORT).show()
                     }
                 }
             } else {
@@ -1470,6 +1479,7 @@ class MainActivity : FragmentActivity() {
             }
         } else if (requestCode == REQ_VAULT_GALLERY) {
             vaultIsPickingMediaState.value = false
+            val targetFolder = pendingVaultTargetFolder
             if (resultCode == RESULT_OK && data != null) {
                 val selectedUris = mutableListOf<Uri>()
                 val clipData = data.clipData
@@ -1482,30 +1492,37 @@ class MainActivity : FragmentActivity() {
                 }
                 if (selectedUris.isNotEmpty()) {
                     MainScope().launch {
-                        val addedCount = withContext(Dispatchers.IO) {
-                            var count = 0
+                        val importedUris = withContext(Dispatchers.IO) {
+                            val okList = mutableListOf<Uri>()
                             for (uri in selectedUris) {
                                 val meta = try {
-                                    VaultCryptoManager.addEncryptedPhotoFromUri(this@MainActivity, uri)
+                                    VaultCryptoManager.addEncryptedPhotoFromUri(this@MainActivity, uri, targetFolder)
                                 } catch (_: Exception) {
                                     null
                                 }
-                                if (meta != null) count++
+                                if (meta != null) okList.add(uri)
                             }
-                            count
+                            okList
                         }
-                        if (addedCount > 0) {
+                        if (importedUris.isNotEmpty()) {
                             vaultPhotosVersionState.intValue++
-                            Toast.makeText(this@MainActivity, "Добавлено фото в сейф: $addedCount", Toast.LENGTH_SHORT).show()
+                            pendingDeleteOriginalUrisState.value = importedUris
+                            Toast.makeText(this@MainActivity, "Добавлено в «$targetFolder»: ${importedUris.size}", Toast.LENGTH_SHORT).show()
                         } else {
                             Toast.makeText(this@MainActivity, "Не удалось прочитать выбранные фото", Toast.LENGTH_SHORT).show()
                         }
                     }
                 }
             }
+        } else if (requestCode == REQ_VAULT_DELETE_ORIGINALS) {
+            vaultIsPickingMediaState.value = false
+            if (resultCode == RESULT_OK) {
+                Toast.makeText(this@MainActivity, "Оригиналы удалены из общей галереи", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 }
+
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -4695,7 +4712,6 @@ fun authenticateForVault(
 
     prompt.authenticate(promptInfo)
 }
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PersonalVaultScreen(
@@ -4967,7 +4983,6 @@ fun PersonalVaultScreen(
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // Горизонтальная лента разделов (папок)
                     androidx.compose.foundation.lazy.LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -5024,13 +5039,19 @@ fun PersonalVaultScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Button(
-                            onClick = onTakePhotoClick,
+                            onClick = {
+                                MainActivity.pendingVaultTargetFolder = if (selectedFolder == "Все") "Общие" else selectedFolder
+                                onTakePhotoClick()
+                            },
                             modifier = Modifier.weight(1f)
                         ) {
                             Text("Снять фото")
                         }
                         OutlinedButton(
-                            onClick = onPickGalleryClick,
+                            onClick = {
+                                MainActivity.pendingVaultTargetFolder = if (selectedFolder == "Все") "Общие" else selectedFolder
+                                onPickGalleryClick()
+                            },
                             modifier = Modifier.weight(1f)
                         ) {
                             Text("Из галереи")
@@ -5084,7 +5105,6 @@ fun PersonalVaultScreen(
         }
     }
 
-    // Полноэкранный просмотр фото с вращением, зумом, перемещением и сохранением в общую галерею
     fullscreenPhoto?.let { photo ->
         var fullBmp by remember(photo.id) { mutableStateOf<android.graphics.Bitmap?>(null) }
         LaunchedEffect(photo.id) {
@@ -5099,7 +5119,7 @@ fun PersonalVaultScreen(
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
                 if (fullBmp != null) {
-                    val transformState = androidx.compose.foundation.gestures.rememberTransformableState { zoomChange, panChange, _ ->
+                    val transformState = rememberTransformableState { zoomChange, panChange, _ ->
                         photoScale = (photoScale * zoomChange).coerceIn(1f, 5f)
                         if (photoScale > 1f) {
                             photoOffsetX += panChange.x
@@ -5115,14 +5135,14 @@ fun PersonalVaultScreen(
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxSize()
-                            .androidx.compose.ui.graphics.graphicsLayer(
+                            .graphicsLayer(
                                 scaleX = photoScale,
                                 scaleY = photoScale,
                                 translationX = photoOffsetX,
                                 translationY = photoOffsetY,
                                 rotationZ = photoRotation
                             )
-                            .androidx.compose.foundation.gestures.transformable(state = transformState)
+                            .transformable(state = transformState)
                     )
                 } else {
                     Text(
@@ -5132,7 +5152,6 @@ fun PersonalVaultScreen(
                     )
                 }
 
-                // Верхняя панель полноэкранного просмотра
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -5153,7 +5172,6 @@ fun PersonalVaultScreen(
                     }
                 }
 
-                // Нижняя панель действий: Повернуть, В галерею, В папку, Удалить
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -5325,6 +5343,66 @@ fun PersonalVaultScreen(
             dismissButton = {
                 TextButton(onClick = { folderToDelete = null }) {
                     Text("Отмена")
+                }
+            }
+        )
+    }
+
+    val urisToDelete by MainActivity.pendingDeleteOriginalUrisState
+    if (urisToDelete.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { MainActivity.pendingDeleteOriginalUrisState.value = emptyList() },
+            title = { Text("Удалить оригиналы?") },
+            text = {
+                Text("Фото успешно зашифрованы в сейф (${urisToDelete.size} шт.). Удалить их оригиналы из общей галереи телефона?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val targets = urisToDelete
+                        MainActivity.pendingDeleteOriginalUrisState.value = emptyList()
+                        val act = context as? MainActivity
+                        if (act != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            try {
+                                MainActivity.vaultIsPickingMediaState.value = true
+                                val pi = android.provider.MediaStore.createDeleteRequest(act.contentResolver, targets)
+                                @Suppress("DEPRECATION")
+                                act.startIntentSenderForResult(
+                                    pi.intentSender,
+                                    MainActivity.REQ_VAULT_DELETE_ORIGINALS,
+                                    null, 0, 0, 0
+                                )
+                            } catch (_: Exception) {
+                                MainActivity.vaultIsPickingMediaState.value = false
+                                Toast.makeText(context, "Не удалось запросить удаление оригиналов", Toast.LENGTH_SHORT).show()
+                            }
+                        } else {
+                            MainScope().launch(Dispatchers.IO) {
+                                var deleted = 0
+                                for (u in targets) {
+                                    try {
+                                        if (context.contentResolver.delete(u, null, null) > 0) deleted++
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                                withContext(Dispatchers.Main) {
+                                    Toast.makeText(
+                                        context,
+                                        if (deleted > 0) "Оригиналы удалены: $deleted" else "Удалите оригиналы вручную в галерее",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Удалить оригиналы")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { MainActivity.pendingDeleteOriginalUrisState.value = emptyList() }) {
+                    Text("Оставить")
                 }
             }
         )
