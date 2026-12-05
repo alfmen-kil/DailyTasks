@@ -4486,31 +4486,46 @@ fun PersonalVaultScreen(onClose: () -> Unit) {
         }
     }
 
-    val galleryLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
+        val galleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
         isPickingMedia = false
-        if (uri != null) {
-            MainScope().launch {
-                val added = withContext(Dispatchers.IO) {
-                    try {
-                        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        if (bytes != null && bytes.isNotEmpty()) {
-                            VaultCryptoManager.addEncryptedPhotoFromBytes(context, bytes)
-                        } else null
-                    } catch (_: Exception) {
-                        null
-                    }
+        if (result.resultCode == android.app.Activity.RESULT_OK && result.data != null) {
+            val selectedUris = mutableListOf<Uri>()
+            val clipData = result.data?.clipData
+            if (clipData != null) {
+                for (i in 0 until clipData.itemCount) {
+                    clipData.getItemAt(i)?.uri?.let { selectedUris.add(it) }
                 }
-                if (added != null) {
-                    photos = VaultCryptoManager.loadPhotoList(context)
-                    Toast.makeText(context, "Фото импортировано в сейф", Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(context, "Не удалось прочитать выбранное фото", Toast.LENGTH_SHORT).show()
+            } else {
+                result.data?.data?.let { selectedUris.add(it) }
+            }
+
+            if (selectedUris.isNotEmpty()) {
+                MainScope().launch {
+                    val addedCount = withContext(Dispatchers.IO) {
+                        var count = 0
+                        for (uri in selectedUris) {
+                            val meta = try {
+                                VaultCryptoManager.addEncryptedPhotoFromUri(context, uri)
+                            } catch (_: Exception) {
+                                null
+                            }
+                            if (meta != null) count++
+                        }
+                        count
+                    }
+                    if (addedCount > 0) {
+                        photos = VaultCryptoManager.loadPhotoList(context)
+                        Toast.makeText(context, "Добавлено фото в сейф: $addedCount", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, "Не удалось прочитать выбранные фото", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         }
     }
+
 
     fun copyWithAutoClear(label: String, secretText: String, isPassword: Boolean) {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -4752,11 +4767,28 @@ fun PersonalVaultScreen(onClose: () -> Unit) {
                         OutlinedButton(
                             onClick = {
                                 isPickingMedia = true
-                                galleryLauncher.launch(
-                                    androidx.activity.result.PickVisualMediaRequest(
-                                        ActivityResultContracts.PickVisualMedia.ImageOnly
-                                    )
-                                )
+                                val pickIntent = Intent(
+                                    Intent.ACTION_PICK,
+                                    android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                                ).apply {
+                                    type = "image/*"
+                                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                                }
+                                try {
+                                    galleryLauncher.launch(pickIntent)
+                                } catch (_: Exception) {
+                                    try {
+                                        val fallbackIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                                            type = "image/*"
+                                            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                                            addCategory(Intent.CATEGORY_OPENABLE)
+                                        }
+                                        galleryLauncher.launch(fallbackIntent)
+                                    } catch (_: Exception) {
+                                        isPickingMedia = false
+                                        Toast.makeText(context, "Не удалось открыть галерею", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
                             },
                             modifier = Modifier.weight(1f)
                         ) {
