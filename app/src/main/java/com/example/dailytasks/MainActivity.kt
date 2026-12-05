@@ -4319,9 +4319,26 @@ object VaultCryptoManager {
 
     fun addEncryptedPhotoFromBytes(context: Context, rawImageBytes: ByteArray): VaultPhotoMeta? {
         return try {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(rawImageBytes, 0, rawImageBytes.size, opts)
+            var sample = 1
+            while (opts.outWidth / sample > 1600 || opts.outHeight / sample > 1600) {
+                sample *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val bmp = BitmapFactory.decodeByteArray(rawImageBytes, 0, rawImageBytes.size, decodeOpts)
+            val finalBytes = if (bmp != null) {
+                val out = ByteArrayOutputStream()
+                bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, out)
+                bmp.recycle()
+                out.toByteArray()
+            } else {
+                rawImageBytes
+            }
+
             val id = UUID.randomUUID().toString()
             val fileName = "vimg_${System.currentTimeMillis()}_${id.take(6)}.enc"
-            val encrypted = encryptBytes(rawImageBytes)
+            val encrypted = encryptBytes(finalBytes)
             File(getVaultDir(context), fileName).writeBytes(encrypted)
             val meta = VaultPhotoMeta(id = id, fileName = fileName, createdAt = System.currentTimeMillis())
             val updated = listOf(meta) + loadPhotoList(context)
@@ -4437,6 +4454,18 @@ fun PersonalVaultScreen(onClose: () -> Unit) {
 
     var tempCameraUri by remember { mutableStateOf<Uri?>(null) }
     var tempCameraFile by remember { mutableStateOf<File?>(null) }
+    var isPickingMedia by remember { mutableStateOf(false) }
+
+    // Запрет скриншотов (FLAG_SECURE) и автоблокировка при сворачивании приложения
+    DisposableEffect(lifecycleOwner) {
+        val window = (context as? android.app.Activity)?.window
+        window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && !isPickingMedia) {
+                onClose()
+            }
+        }
 
     val vaultCamPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -4468,17 +4497,26 @@ fun PersonalVaultScreen(onClose: () -> Unit) {
     }
 
     val galleryLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+        contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
+        isPickingMedia = false
         if (uri != null) {
             MainScope().launch {
                 val added = withContext(Dispatchers.IO) {
-                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    if (bytes != null) VaultCryptoManager.addEncryptedPhotoFromBytes(context, bytes) else null
+                    try {
+                        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        if (bytes != null && bytes.isNotEmpty()) {
+                            VaultCryptoManager.addEncryptedPhotoFromBytes(context, bytes)
+                        } else null
+                    } catch (_: Exception) {
+                        null
+                    }
                 }
                 if (added != null) {
                     photos = VaultCryptoManager.loadPhotoList(context)
                     Toast.makeText(context, "Фото импортировано в сейф", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "Не удалось прочитать выбранное фото", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -4714,6 +4752,7 @@ fun PersonalVaultScreen(onClose: () -> Unit) {
                                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
                                 tempCameraFile = file
                                 tempCameraUri = uri
+                                isPickingMedia = true
                                 cameraLauncher.launch(uri)
                             },
                             modifier = Modifier.weight(1f)
@@ -4721,7 +4760,14 @@ fun PersonalVaultScreen(onClose: () -> Unit) {
                             Text("Снять фото")
                         }
                         OutlinedButton(
-                            onClick = { galleryLauncher.launch("image/*") },
+                            onClick = {
+                                isPickingMedia = true
+                                galleryLauncher.launch(
+                                    androidx.activity.result.PickVisualMediaRequest(
+                                        ActivityResultContracts.PickVisualMedia.ImageOnly
+                                    )
+                                )
+                            },
                             modifier = Modifier.weight(1f)
                         ) {
                             Text("Из галереи")
