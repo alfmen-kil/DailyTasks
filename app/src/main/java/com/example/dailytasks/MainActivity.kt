@@ -45,7 +45,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.runtime.DisposableEffect
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import java.io.ByteArrayOutputStream
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -4438,6 +4438,14 @@ fun PersonalVaultScreen(onClose: () -> Unit) {
     var tempCameraUri by remember { mutableStateOf<Uri?>(null) }
     var tempCameraFile by remember { mutableStateOf<File?>(null) }
 
+    val vaultCamPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            Toast.makeText(context, "Нужно разрешение на доступ к камере", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
@@ -4698,6 +4706,10 @@ fun PersonalVaultScreen(onClose: () -> Unit) {
                     ) {
                         Button(
                             onClick = {
+                                if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                                    vaultCamPermLauncher.launch(Manifest.permission.CAMERA)
+                                    return@Button
+                                }
                                 val file = File(context.cacheDir, "vault_tmp_${System.currentTimeMillis()}.jpg")
                                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
                                 tempCameraFile = file
