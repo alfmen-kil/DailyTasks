@@ -4294,7 +4294,8 @@ data class VaultCredential(
 data class VaultPhotoMeta(
     val id: String,
     val fileName: String,
-    val createdAt: Long
+    val createdAt: Long,
+    val folder: String = "Общие"
 )
 
 object VaultCryptoManager {
@@ -4389,6 +4390,43 @@ object VaultCryptoManager {
         }
     }
 
+    fun loadFolders(context: Context): List<String> {
+        return try {
+            val file = File(getVaultDir(context), "folders.enc")
+            if (!file.exists()) return listOf("Общие")
+            val decrypted = decryptBytes(file.readBytes())
+            val arr = JSONArray(String(decrypted, Charsets.UTF_8))
+            val list = mutableListOf<String>()
+            for (i in 0 until arr.length()) {
+                val name = arr.optString(i).trim()
+                if (name.isNotEmpty() && name !in list) list.add(name)
+            }
+            if ("Общие" !in list) list.add(0, "Общие")
+            list
+        } catch (_: Exception) {
+            listOf("Общие")
+        }
+    }
+
+    fun saveFolders(context: Context, folders: List<String>) {
+        try {
+            val normalized = buildList {
+                add("Общие")
+                for (f in folders) {
+                    val clean = f.trim()
+                    if (clean.isNotEmpty() && clean != "Общие" && clean != "Все" && clean !in this) {
+                        add(clean)
+                    }
+                }
+            }
+            val arr = JSONArray()
+            normalized.forEach { arr.put(it) }
+            val encrypted = encryptBytes(arr.toString().toByteArray(Charsets.UTF_8))
+            File(getVaultDir(context), "folders.enc").writeBytes(encrypted)
+        } catch (_: Exception) {
+        }
+    }
+
     fun loadPhotoList(context: Context): List<VaultPhotoMeta> {
         return try {
             val file = File(getVaultDir(context), "photos_index.enc")
@@ -4404,7 +4442,8 @@ object VaultCryptoManager {
                         VaultPhotoMeta(
                             id = obj.optString("id"),
                             fileName = fName,
-                            createdAt = obj.optLong("createdAt", 0L)
+                            createdAt = obj.optLong("createdAt", 0L),
+                            folder = obj.optString("folder", "Общие").ifBlank { "Общие" }
                         )
                     )
                 }
@@ -4423,6 +4462,7 @@ object VaultCryptoManager {
                     put("id", p.id)
                     put("fileName", p.fileName)
                     put("createdAt", p.createdAt)
+                    put("folder", p.folder)
                 })
             }
             val encrypted = encryptBytes(arr.toString().toByteArray(Charsets.UTF_8))
@@ -4431,7 +4471,29 @@ object VaultCryptoManager {
         }
     }
 
-    fun addEncryptedPhotoFromBytes(context: Context, rawImageBytes: ByteArray): VaultPhotoMeta? {
+    fun movePhotoToFolder(context: Context, photoId: String, targetFolder: String) {
+        val cleanFolder = targetFolder.trim().ifBlank { "Общие" }
+        val updated = loadPhotoList(context).map {
+            if (it.id == photoId) it.copy(folder = cleanFolder) else it
+        }
+        savePhotoIndex(context, updated)
+    }
+
+    fun deleteFolderAndMovePhotos(context: Context, folderToDelete: String) {
+        if (folderToDelete == "Общие" || folderToDelete == "Все") return
+        val updatedPhotos = loadPhotoList(context).map {
+            if (it.folder == folderToDelete) it.copy(folder = "Общие") else it
+        }
+        savePhotoIndex(context, updatedPhotos)
+        val updatedFolders = loadFolders(context).filter { it != folderToDelete }
+        saveFolders(context, updatedFolders)
+    }
+
+    fun addEncryptedPhotoFromBytes(
+        context: Context,
+        rawImageBytes: ByteArray,
+        folder: String = "Общие"
+    ): VaultPhotoMeta? {
         return try {
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(rawImageBytes, 0, rawImageBytes.size, opts)
@@ -4450,11 +4512,17 @@ object VaultCryptoManager {
                 rawImageBytes
             }
 
-                        val id = UUID.randomUUID().toString()
+            val id = UUID.randomUUID().toString()
             val fileName = "vimg_${System.currentTimeMillis()}_${id.take(6)}.enc"
             val encrypted = encryptBytes(finalBytes)
             File(getVaultDir(context), fileName).writeBytes(encrypted)
-            val meta = VaultPhotoMeta(id = id, fileName = fileName, createdAt = System.currentTimeMillis())
+            val cleanFolder = if (folder.isBlank() || folder == "Все") "Общие" else folder
+            val meta = VaultPhotoMeta(
+                id = id,
+                fileName = fileName,
+                createdAt = System.currentTimeMillis(),
+                folder = cleanFolder
+            )
             val updated = listOf(meta) + loadPhotoList(context)
             savePhotoIndex(context, updated)
             meta
@@ -4463,7 +4531,11 @@ object VaultCryptoManager {
         }
     }
 
-    fun addEncryptedPhotoFromUri(context: Context, uri: Uri): VaultPhotoMeta? {
+    fun addEncryptedPhotoFromUri(
+        context: Context,
+        uri: Uri,
+        folder: String = "Общие"
+    ): VaultPhotoMeta? {
         return try {
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             context.contentResolver.openInputStream(uri)?.use {
@@ -4490,7 +4562,13 @@ object VaultCryptoManager {
             val fileName = "vimg_${System.currentTimeMillis()}_${id.take(6)}.enc"
             val encrypted = encryptBytes(finalBytes)
             File(getVaultDir(context), fileName).writeBytes(encrypted)
-            val meta = VaultPhotoMeta(id = id, fileName = fileName, createdAt = System.currentTimeMillis())
+            val cleanFolder = if (folder.isBlank() || folder == "Все") "Общие" else folder
+            val meta = VaultPhotoMeta(
+                id = id,
+                fileName = fileName,
+                createdAt = System.currentTimeMillis(),
+                folder = cleanFolder
+            )
             val updated = listOf(meta) + loadPhotoList(context)
             savePhotoIndex(context, updated)
             meta
@@ -4500,7 +4578,6 @@ object VaultCryptoManager {
     }
 
     fun decryptPhotoBitmap(context: Context, fileName: String): android.graphics.Bitmap? {
-
         return try {
             val file = File(getVaultDir(context), fileName)
             if (!file.exists()) return null
@@ -4508,6 +4585,55 @@ object VaultCryptoManager {
             BitmapFactory.decodeByteArray(plainBytes, 0, plainBytes.size)
         } catch (_: Exception) {
             null
+        }
+    }
+
+    fun exportPhotoToPublicGallery(
+        context: Context,
+        fileName: String,
+        rotationDegrees: Float = 0f
+    ): Boolean {
+        return try {
+            var bmp = decryptPhotoBitmap(context, fileName) ?: return false
+            val normRot = ((rotationDegrees % 360f) + 360f) % 360f
+            if (normRot != 0f) {
+                val matrix = android.graphics.Matrix().apply { postRotate(normRot) }
+                val rotated = android.graphics.Bitmap.createBitmap(
+                    bmp, 0, 0, bmp.width, bmp.height, matrix, true
+                )
+                if (rotated !== bmp) {
+                    bmp.recycle()
+                    bmp = rotated
+                }
+            }
+            val displayName = "Vault_${System.currentTimeMillis()}.jpg"
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, displayName)
+                put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/DailyTasksVault")
+                    put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
+                }
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(
+                android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                values
+            ) ?: return false
+
+            resolver.openOutputStream(uri)?.use { out ->
+                bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
+            }
+            bmp.recycle()
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                values.clear()
+                values.put(android.provider.MediaStore.Images.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            }
+            true
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -4582,7 +4708,6 @@ fun PersonalVaultScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    // Запрет скриншотов (FLAG_SECURE) и автоблокировка при сворачивании приложения
     DisposableEffect(lifecycleOwner, isPickingMedia) {
         val window = (context as? android.app.Activity)?.window
         window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -4602,12 +4727,24 @@ fun PersonalVaultScreen(
 
     var vaultTab by remember { mutableIntStateOf(0) }
     var credentials by remember { mutableStateOf(VaultCryptoManager.loadCredentials(context)) }
+    var folders by remember { mutableStateOf(VaultCryptoManager.loadFolders(context)) }
+    var selectedFolder by remember { mutableStateOf("Все") }
     var photos by remember(photosRefreshTrigger) { mutableStateOf(VaultCryptoManager.loadPhotoList(context)) }
+
     var searchQuery by remember { mutableStateOf("") }
     var visiblePasswordIds by remember { mutableStateOf(emptySet<String>()) }
     var showAddCredDialog by remember { mutableStateOf(false) }
     var editingCred by remember { mutableStateOf<VaultCredential?>(null) }
+
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var folderToDelete by remember { mutableStateOf<String?>(null) }
+
     var fullscreenPhoto by remember { mutableStateOf<VaultPhotoMeta?>(null) }
+    var photoRotation by remember(fullscreenPhoto?.id) { mutableStateOf(0f) }
+    var photoScale by remember(fullscreenPhoto?.id) { mutableStateOf(1f) }
+    var photoOffsetX by remember(fullscreenPhoto?.id) { mutableStateOf(0f) }
+    var photoOffsetY by remember(fullscreenPhoto?.id) { mutableStateOf(0f) }
+    var showMoveFolderDialog by remember { mutableStateOf(false) }
 
     fun copyWithAutoClear(label: String, secretText: String, isPassword: Boolean) {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -4818,13 +4955,70 @@ fun PersonalVaultScreen(
                     }
                 }
             } else {
+                val displayedPhotos = remember(photos, selectedFolder) {
+                    if (selectedFolder == "Все") photos
+                    else photos.filter { it.folder == selectedFolder }
+                }
+
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    // Горизонтальная лента разделов (папок)
+                    androidx.compose.foundation.lazy.LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        val allTabs = listOf("Все") + folders
+                        items(allTabs) { folderName ->
+                            val isSel = selectedFolder == folderName
+                            val countInFolder = if (folderName == "Все") photos.size else photos.count { it.folder == folderName }
+                            Button(
+                                onClick = { selectedFolder = folderName },
+                                shape = RoundedCornerShape(20.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (isSel) Color(0xFF2E7D32) else MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = if (isSel) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            ) {
+                                Text("$folderName ($countInFolder)", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                        item {
+                            OutlinedButton(
+                                onClick = { showCreateFolderDialog = true },
+                                shape = RoundedCornerShape(20.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null)
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Папка", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+
+                    if (selectedFolder != "Все" && selectedFolder != "Общие") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Раздел: $selectedFolder",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            TextButton(onClick = { folderToDelete = selectedFolder }) {
+                                Text("Удалить папку", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -4843,10 +5037,10 @@ fun PersonalVaultScreen(
                         }
                     }
 
-                    if (photos.isEmpty()) {
+                    if (displayedPhotos.isEmpty()) {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text(
-                                text = "Секретный фотоальбом пуст.\nВсе фото шифруются AES-256 и не видны в галерее телефона.",
+                                text = "В этом разделе пока пусто.\nВсе фото шифруются AES-256 и не видны в общей галерее.",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
                             )
@@ -4858,7 +5052,7 @@ fun PersonalVaultScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            items(photos, key = { it.id }) { photo ->
+                            items(displayedPhotos, key = { it.id }) { photo ->
                                 var bmp by remember(photo.id) { mutableStateOf<android.graphics.Bitmap?>(null) }
                                 LaunchedEffect(photo.id) {
                                     bmp = withContext(Dispatchers.IO) {
@@ -4888,6 +5082,252 @@ fun PersonalVaultScreen(
                 }
             }
         }
+    }
+
+    // Полноэкранный просмотр фото с вращением, зумом, перемещением и сохранением в общую галерею
+    fullscreenPhoto?.let { photo ->
+        var fullBmp by remember(photo.id) { mutableStateOf<android.graphics.Bitmap?>(null) }
+        LaunchedEffect(photo.id) {
+            fullBmp = withContext(Dispatchers.IO) {
+                VaultCryptoManager.decryptPhotoBitmap(context, photo.fileName)
+            }
+        }
+
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = Color.Black
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                if (fullBmp != null) {
+                    val transformState = androidx.compose.foundation.gestures.rememberTransformableState { zoomChange, panChange, _ ->
+                        photoScale = (photoScale * zoomChange).coerceIn(1f, 5f)
+                        if (photoScale > 1f) {
+                            photoOffsetX += panChange.x
+                            photoOffsetY += panChange.y
+                        } else {
+                            photoOffsetX = 0f
+                            photoOffsetY = 0f
+                        }
+                    }
+                    Image(
+                        bitmap = fullBmp!!.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .androidx.compose.ui.graphics.graphicsLayer(
+                                scaleX = photoScale,
+                                scaleY = photoScale,
+                                translationX = photoOffsetX,
+                                translationY = photoOffsetY,
+                                rotationZ = photoRotation
+                            )
+                            .androidx.compose.foundation.gestures.transformable(state = transformState)
+                    )
+                } else {
+                    Text(
+                        text = "Расшифровка...",
+                        color = Color.White,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                }
+
+                // Верхняя панель полноэкранного просмотра
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.Black.copy(alpha = 0.65f))
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .align(Alignment.TopCenter),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Папка: ${photo.folder}",
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    TextButton(onClick = { fullscreenPhoto = null }) {
+                        Text("Закрыть", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                // Нижняя панель действий: Повернуть, В галерею, В папку, Удалить
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.Black.copy(alpha = 0.75f))
+                        .padding(horizontal = 12.dp, vertical = 12.dp)
+                        .align(Alignment.BottomCenter),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                photoRotation = (photoRotation + 90f) % 360f
+                                photoScale = 1f
+                                photoOffsetX = 0f
+                                photoOffsetY = 0f
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Повернуть 90°", maxLines = 1)
+                        }
+                        Button(
+                            onClick = {
+                                MainScope().launch {
+                                    val saved = withContext(Dispatchers.IO) {
+                                        VaultCryptoManager.exportPhotoToPublicGallery(
+                                            context,
+                                            photo.fileName,
+                                            photoRotation
+                                        )
+                                    }
+                                    Toast.makeText(
+                                        context,
+                                        if (saved) "Сохранено в общую галерею!" else "Ошибка сохранения в галерею",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32)),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("В галерею", maxLines = 1)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { showMoveFolderDialog = true },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("В папку...", maxLines = 1)
+                        }
+                        Button(
+                            onClick = {
+                                VaultCryptoManager.deletePhoto(context, photo)
+                                photos = VaultCryptoManager.loadPhotoList(context)
+                                fullscreenPhoto = null
+                                Toast.makeText(context, "Фото удалено из сейфа", Toast.LENGTH_SHORT).show()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = null)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Удалить", maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showMoveFolderDialog) {
+            AlertDialog(
+                onDismissRequest = { showMoveFolderDialog = false },
+                title = { Text("Переместить в раздел") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        folders.forEach { target ->
+                            Button(
+                                onClick = {
+                                    VaultCryptoManager.movePhotoToFolder(context, photo.id, target)
+                                    photos = VaultCryptoManager.loadPhotoList(context)
+                                    fullscreenPhoto = photo.copy(folder = target)
+                                    showMoveFolderDialog = false
+                                    Toast.makeText(context, "Перемещено в «$target»", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(target)
+                            }
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { showMoveFolderDialog = false }) {
+                        Text("Отмена")
+                    }
+                }
+            )
+        }
+    }
+
+    if (showCreateFolderDialog) {
+        var newFolderName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showCreateFolderDialog = false },
+            title = { Text("Новый раздел (папка)") },
+            text = {
+                OutlinedTextField(
+                    value = newFolderName,
+                    onValueChange = { newFolderName = it },
+                    label = { Text("Название раздела") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val clean = newFolderName.trim()
+                        if (clean.isEmpty() || clean == "Все") {
+                            Toast.makeText(context, "Введите корректное название", Toast.LENGTH_SHORT).show()
+                            return@Button
+                        }
+                        val updatedFolders = folders + clean
+                        VaultCryptoManager.saveFolders(context, updatedFolders)
+                        folders = VaultCryptoManager.loadFolders(context)
+                        selectedFolder = clean
+                        showCreateFolderDialog = false
+                    }
+                ) {
+                    Text("Создать")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateFolderDialog = false }) {
+                    Text("Отмена")
+                }
+            }
+        )
+    }
+
+    folderToDelete?.let { delName ->
+        AlertDialog(
+            onDismissRequest = { folderToDelete = null },
+            title = { Text("Удалить раздел «$delName»?") },
+            text = { Text("Фотографии из этого раздела не удалятся, а перенесутся в папку «Общие».") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        VaultCryptoManager.deleteFolderAndMovePhotos(context, delName)
+                        folders = VaultCryptoManager.loadFolders(context)
+                        photos = VaultCryptoManager.loadPhotoList(context)
+                        selectedFolder = "Общие"
+                        folderToDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Удалить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { folderToDelete = null }) {
+                    Text("Отмена")
+                }
+            }
+        )
     }
 
     if (showAddCredDialog) {
@@ -4974,53 +5414,6 @@ fun PersonalVaultScreen(
             }
         )
     }
-
-    fullscreenPhoto?.let { photo ->
-        var fullBmp by remember(photo.id) { mutableStateOf<android.graphics.Bitmap?>(null) }
-        LaunchedEffect(photo.id) {
-            fullBmp = withContext(Dispatchers.IO) {
-                VaultCryptoManager.decryptPhotoBitmap(context, photo.fileName)
-            }
-        }
-        AlertDialog(
-            onDismissRequest = { fullscreenPhoto = null },
-            title = { Text("Секретное фото") },
-            text = {
-                if (fullBmp != null) {
-                    Image(
-                        bitmap = fullBmp!!.asImageBitmap(),
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 380.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                    )
-                } else {
-                    Text("Расшифровка...")
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { fullscreenPhoto = null }) {
-                    Text("Закрыть")
-                }
-            },
-            dismissButton = {
-                Button(
-                    onClick = {
-                        VaultCryptoManager.deletePhoto(context, photo)
-                        photos = VaultCryptoManager.loadPhotoList(context)
-                        fullscreenPhoto = null
-                        Toast.makeText(context, "Фото удалено из сейфа", Toast.LENGTH_SHORT).show()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) {
-                    Icon(Icons.Default.Delete, contentDescription = null)
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Удалить")
-                }
-            }
-        )
-    }
 }
+
 
