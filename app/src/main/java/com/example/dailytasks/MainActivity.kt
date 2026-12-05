@@ -1416,6 +1416,14 @@ fun startSyncForegroundService(context: Context) {
 
 
 class MainActivity : FragmentActivity() {
+    companion object {
+        const val REQ_VAULT_CAMERA = 2001
+        const val REQ_VAULT_GALLERY = 2002
+        var pendingVaultCameraFile: File? = null
+        var vaultIsPickingMediaState = mutableStateOf(false)
+        var vaultPhotosVersionState = mutableIntStateOf(0)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ensureTimerNotificationChannel(this)
@@ -1437,6 +1445,66 @@ class MainActivity : FragmentActivity() {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.cancelAll()
     }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_VAULT_CAMERA) {
+            vaultIsPickingMediaState.value = false
+            val file = pendingVaultCameraFile
+            pendingVaultCameraFile = null
+            if (resultCode == RESULT_OK && file != null && file.exists()) {
+                MainScope().launch {
+                    val added = withContext(Dispatchers.IO) {
+                        val bytes = file.readBytes()
+                        file.delete()
+                        VaultCryptoManager.addEncryptedPhotoFromBytes(this@MainActivity, bytes)
+                    }
+                    if (added != null) {
+                        vaultPhotosVersionState.intValue++
+                        Toast.makeText(this@MainActivity, "Фото зашифровано и добавлено в сейф", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } else {
+                file?.delete()
+            }
+        } else if (requestCode == REQ_VAULT_GALLERY) {
+            vaultIsPickingMediaState.value = false
+            if (resultCode == RESULT_OK && data != null) {
+                val selectedUris = mutableListOf<Uri>()
+                val clipData = data.clipData
+                if (clipData != null) {
+                    for (i in 0 until clipData.itemCount) {
+                        clipData.getItemAt(i)?.uri?.let { selectedUris.add(it) }
+                    }
+                } else {
+                    data.data?.let { selectedUris.add(it) }
+                }
+                if (selectedUris.isNotEmpty()) {
+                    MainScope().launch {
+                        val addedCount = withContext(Dispatchers.IO) {
+                            var count = 0
+                            for (uri in selectedUris) {
+                                val meta = try {
+                                    VaultCryptoManager.addEncryptedPhotoFromUri(this@MainActivity, uri)
+                                } catch (_: Exception) {
+                                    null
+                                }
+                                if (meta != null) count++
+                            }
+                            count
+                        }
+                        if (addedCount > 0) {
+                            vaultPhotosVersionState.intValue++
+                            Toast.makeText(this@MainActivity, "Добавлено фото в сейф: $addedCount", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(this@MainActivity, "Не удалось прочитать выбранные фото", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1449,80 +1517,6 @@ fun TaskTrackerApp() {
         contract = ActivityResultContracts.RequestPermission(),
         onResult = { }
     )
-
-    var vaultTempCameraFile by remember { mutableStateOf<File?>(null) }
-    var vaultIsPickingMedia by remember { mutableStateOf(false) }
-    var vaultPhotosRefreshTrigger by remember { mutableIntStateOf(0) }
-
-    val vaultCamPermLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (!granted) {
-            Toast.makeText(context, "Нужно разрешение на доступ к камере", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    val vaultCameraLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.TakePicture()
-    ) { success ->
-        vaultIsPickingMedia = false
-        val file = vaultTempCameraFile
-        if (success && file != null && file.exists()) {
-            MainScope().launch {
-                val added = withContext(Dispatchers.IO) {
-                    val bytes = file.readBytes()
-                    file.delete()
-                    VaultCryptoManager.addEncryptedPhotoFromBytes(context, bytes)
-                }
-                if (added != null) {
-                    vaultPhotosRefreshTrigger++
-                    Toast.makeText(context, "Фото зашифровано и добавлено в сейф", Toast.LENGTH_SHORT).show()
-                }
-            }
-        } else {
-            file?.delete()
-        }
-    }
-
-    val vaultGalleryLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        vaultIsPickingMedia = false
-        if (result.resultCode == android.app.Activity.RESULT_OK && result.data != null) {
-            val selectedUris = mutableListOf<Uri>()
-            val clipData = result.data?.clipData
-            if (clipData != null) {
-                for (i in 0 until clipData.itemCount) {
-                    clipData.getItemAt(i)?.uri?.let { selectedUris.add(it) }
-                }
-            } else {
-                result.data?.data?.let { selectedUris.add(it) }
-            }
-
-            if (selectedUris.isNotEmpty()) {
-                MainScope().launch {
-                    val addedCount = withContext(Dispatchers.IO) {
-                        var count = 0
-                        for (uri in selectedUris) {
-                            val meta = try {
-                                VaultCryptoManager.addEncryptedPhotoFromUri(context, uri)
-                            } catch (_: Exception) {
-                                null
-                            }
-                            if (meta != null) count++
-                        }
-                        count
-                    }
-                    if (addedCount > 0) {
-                        vaultPhotosRefreshTrigger++
-                        Toast.makeText(context, "Добавлено фото в сейф: $addedCount", Toast.LENGTH_SHORT).show()
-                    } else {
-                        Toast.makeText(context, "Не удалось прочитать выбранные фото", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-        }
-    }
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
@@ -3063,42 +3057,57 @@ fun TaskTrackerApp() {
             onDismiss = { showSupabaseSettings = false }
         )
     }
-    if (showPersonalVault) {
+        if (showPersonalVault) {
+        val isPickingNow by MainActivity.vaultIsPickingMediaState
+        val photosVersion by MainActivity.vaultPhotosVersionState
         PersonalVaultScreen(
-            isPickingMedia = vaultIsPickingMedia,
-            photosRefreshTrigger = vaultPhotosRefreshTrigger,
+            isPickingMedia = isPickingNow,
+            photosRefreshTrigger = photosVersion,
             onTakePhotoClick = {
                 try {
-                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-                        vaultCamPermLauncher.launch(Manifest.permission.CAMERA)
+                    val act = context as? MainActivity ?: return@PersonalVaultScreen
+                    if (ContextCompat.checkSelfPermission(act, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                        androidx.core.app.ActivityCompat.requestPermissions(act, arrayOf(Manifest.permission.CAMERA), 2003)
+                        Toast.makeText(act, "Разрешите доступ к камере и нажмите ещё раз", Toast.LENGTH_SHORT).show()
                         return@PersonalVaultScreen
                     }
-                    val file = File(context.cacheDir, "vault_tmp_${System.currentTimeMillis()}.jpg")
-                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                    vaultTempCameraFile = file
-                    vaultIsPickingMedia = true
-                    vaultCameraLauncher.launch(uri)
+                    val file = File(act.cacheDir, "vault_tmp_${System.currentTimeMillis()}.jpg")
+                    val uri = FileProvider.getUriForFile(act, "${act.packageName}.fileprovider", file)
+                    MainActivity.pendingVaultCameraFile = file
+                    MainActivity.vaultIsPickingMediaState.value = true
+                    val camIntent = Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                        putExtra(android.provider.MediaStore.EXTRA_OUTPUT, uri)
+                        addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                    }
+                    @Suppress("DEPRECATION")
+                    act.startActivityForResult(camIntent, MainActivity.REQ_VAULT_CAMERA)
                 } catch (e: Exception) {
-                    vaultIsPickingMedia = false
+                    MainActivity.vaultIsPickingMediaState.value = false
                     Toast.makeText(context, "Ошибка камеры: ${e.localizedMessage ?: "недоступна"}", Toast.LENGTH_LONG).show()
                 }
             },
             onPickGalleryClick = {
                 try {
-                    vaultIsPickingMedia = true
+                    val act = context as? MainActivity ?: return@PersonalVaultScreen
+                    MainActivity.vaultIsPickingMediaState.value = true
                     val galleryIntent = Intent(Intent.ACTION_PICK).apply {
                         setDataAndType(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image/*")
                         putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                     }
-                    vaultGalleryLauncher.launch(Intent.createChooser(galleryIntent, "Выберите фото из галереи"))
+                    @Suppress("DEPRECATION")
+                    act.startActivityForResult(
+                        Intent.createChooser(galleryIntent, "Выберите фото из галереи"),
+                        MainActivity.REQ_VAULT_GALLERY
+                    )
                 } catch (e: Exception) {
-                    vaultIsPickingMedia = false
+                    MainActivity.vaultIsPickingMediaState.value = false
                     Toast.makeText(context, "Не удалось открыть галерею: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
                 }
             },
             onClose = { showPersonalVault = false }
         )
     }
+
 }
 
 @Composable
