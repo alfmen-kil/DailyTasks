@@ -146,6 +146,9 @@ import org.osmdroid.tileprovider.tilesource.XYTileSource
 import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.MapTileIndex
 import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 
 const val REPORT_GROUP_NAME = "Отчётные"
 const val GOLDEN_GROUP_NAME = "Золотая карточка"
@@ -738,7 +741,7 @@ class TimerAlertReceiver : BroadcastReceiver() {
                                 } else it
                             }
                             saveAllTasks(prefs, updated)
-                            playSoundSignal(context, AppSound.TIMER_FINISH)
+                            playSoundSignal(context, AppSound.CHAT_MESSAGE)
                             vibrateIfScreenOff(context)
                             return@launch
                         }
@@ -1357,9 +1360,12 @@ class SyncForegroundService : android.app.Service() {
                                 }
 
                                 if (hasNewIncomingChat || hasNewSponsorEvent || hasNewClientEvent) {
-
-                                    val soundToPlay = if (hasNewIncomingChat) AppSound.CHAT_MESSAGE else AppSound.TIMER_FINISH
-                                    val channelToUse = if (hasNewIncomingChat) CHAT_CHANNEL_ID else TIMER_CHANNEL_ID
+                                    val isSubmittedReport = !isSponsor && newRecords.any {
+                                        it.itemType == "remote_task" && it.status == "submitted"
+                                    }
+                                    val useChatSound = hasNewIncomingChat || isSubmittedReport
+                                    val soundToPlay = if (useChatSound) AppSound.CHAT_MESSAGE else AppSound.TIMER_FINISH
+                                    val channelToUse = if (useChatSound) CHAT_CHANNEL_ID else TIMER_CHANNEL_ID
 
                                     playSoundSignal(this@SyncForegroundService, soundToPlay)
                                     vibrateIfScreenOff(this@SyncForegroundService)
@@ -1799,7 +1805,7 @@ fun TaskTrackerApp() {
                                 } else it
                             }
                             listChanged = true
-                            playSoundSignal(context, AppSound.TIMER_FINISH)
+                            playSoundSignal(context, AppSound.CHAT_MESSAGE)
                             vibrateIfScreenOff(context)
                         }
                     }
@@ -3421,7 +3427,7 @@ fun SponsorTasksScreen(
                                 color = MaterialTheme.colorScheme.primary
                             )
                         }
-                        if (rec.description.isNotBlank()) {
+                        if (isActive && rec.description.isNotBlank()) {
                             Text(text = rec.description, style = MaterialTheme.typography.bodyMedium)
                         }
                         if (rec.isScheduled && rec.scheduledTargetAt > 0L) {
@@ -3896,6 +3902,11 @@ fun ChatScreen(
                 value = messageText,
                 onValueChange = { messageText = it },
                 placeholder = { Text("Сообщение...") },
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Sentences,
+                    autoCorrect = true,
+                    keyboardType = KeyboardType.Text
+                ),
                 modifier = Modifier.weight(1f),
                 maxLines = 3
             )
@@ -4880,12 +4891,18 @@ fun PersonalVaultScreen(
     var folderToDelete by remember { mutableStateOf<String?>(null) }
 
     var fullscreenPhoto by remember { mutableStateOf<VaultPhotoMeta?>(null) }
+    var showPhotoControls by remember(fullscreenPhoto?.id) { mutableStateOf(true) }
     var photoRotation by remember(fullscreenPhoto?.id) { mutableStateOf(0f) }
     var photoScale by remember(fullscreenPhoto?.id) { mutableStateOf(1f) }
     var photoOffsetX by remember(fullscreenPhoto?.id) { mutableStateOf(0f) }
     var photoOffsetY by remember(fullscreenPhoto?.id) { mutableStateOf(0f) }
     var showMoveFolderDialog by remember { mutableStateOf(false) }
     var photoBitmapVersion by remember { mutableIntStateOf(0) }
+
+    val displayedPhotos = remember(photos, selectedFolder) {
+        if (selectedFolder == "Все") photos
+        else photos.filter { it.folder == selectedFolder }
+    }
 
     fun copyWithAutoClear(label: String, secretText: String, isPassword: Boolean) {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -5096,11 +5113,6 @@ fun PersonalVaultScreen(
                     }
                 }
             } else {
-                val displayedPhotos = remember(photos, selectedFolder) {
-                    if (selectedFolder == "Все") photos
-                    else photos.filter { it.folder == selectedFolder }
-                }
-
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -5210,7 +5222,10 @@ fun PersonalVaultScreen(
                                         .height(110.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(Color.DarkGray)
-                                        .clickable { fullscreenPhoto = photo },
+                                        .clickable {
+                                            showPhotoControls = true
+                                            fullscreenPhoto = photo
+                                        },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (bmp != null) {
@@ -5231,6 +5246,7 @@ fun PersonalVaultScreen(
     }
 
     fullscreenPhoto?.let { photo ->
+        val currentPhotoIndex = displayedPhotos.indexOfFirst { it.id == photo.id }
         var fullBmp by remember(photo.id, photoBitmapVersion) { mutableStateOf<android.graphics.Bitmap?>(null) }
         LaunchedEffect(photo.id, photoBitmapVersion) {
             fullBmp = withContext(Dispatchers.IO) {
@@ -5242,11 +5258,49 @@ fun PersonalVaultScreen(
             modifier = Modifier.fillMaxSize(),
             color = Color.Black
         ) {
-            Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(photo.id) {
+                        androidx.compose.foundation.gestures.detectTapGestures(
+                            onTap = {
+                                if (showPhotoControls) {
+                                    showPhotoControls = false
+                                }
+                            },
+                            onDoubleTap = {
+                                showPhotoControls = true
+                            }
+                        )
+                    }
+                    .pointerInput(photo.id, displayedPhotos.size) {
+                        var totalHorizontalDrag = 0f
+                        androidx.compose.foundation.gestures.detectHorizontalDragGestures(
+                            onDragStart = { totalHorizontalDrag = 0f },
+                            onHorizontalDrag = { _, dragAmount ->
+                                if (photoScale <= 1.05f) {
+                                    totalHorizontalDrag += dragAmount
+                                }
+                            },
+                            onDragEnd = {
+                                if (photoScale <= 1.05f && displayedPhotos.size > 1) {
+                                    val idx = displayedPhotos.indexOfFirst { it.id == photo.id }
+                                    if (idx >= 0) {
+                                        if (totalHorizontalDrag < -80f && idx < displayedPhotos.lastIndex) {
+                                            fullscreenPhoto = displayedPhotos[idx + 1]
+                                        } else if (totalHorizontalDrag > 80f && idx > 0) {
+                                            fullscreenPhoto = displayedPhotos[idx - 1]
+                                        }
+                                    }
+                                }
+                            }
+                        )
+                    }
+            ) {
                 if (fullBmp != null) {
                     val transformState = rememberTransformableState { zoomChange, panChange, _ ->
                         photoScale = (photoScale * zoomChange).coerceIn(1f, 5f)
-                        if (photoScale > 1f) {
+                        if (photoScale > 1.05f) {
                             photoOffsetX += panChange.x
                             photoOffsetY += panChange.y
                         } else {
@@ -5267,7 +5321,10 @@ fun PersonalVaultScreen(
                                 translationY = photoOffsetY,
                                 rotationZ = photoRotation
                             )
-                            .transformable(state = transformState)
+                            .transformable(
+                                state = transformState,
+                                canPan = { photoScale > 1.05f }
+                            )
                     )
                 } else {
                     Text(
@@ -5277,105 +5334,121 @@ fun PersonalVaultScreen(
                     )
                 }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color.Black.copy(alpha = 0.65f))
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                        .align(Alignment.TopCenter),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Папка: ${photo.folder}",
-                        color = Color.White,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    TextButton(onClick = { fullscreenPhoto = null }) {
-                        Text("Закрыть", color = Color.White, fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color.Black.copy(alpha = 0.75f))
-                        .padding(horizontal = 12.dp, vertical = 12.dp)
-                        .align(Alignment.BottomCenter),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                if (showPhotoControls) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color.Black.copy(alpha = 0.65f))
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .align(Alignment.TopCenter),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Button(
-                            onClick = {
-                                MainScope().launch {
-                                    val rotatedOk = withContext(Dispatchers.IO) {
-                                        VaultCryptoManager.rotateEncryptedPhoto90(context, photo.fileName)
-                                    }
-                                    if (rotatedOk) {
-                                        photoRotation = 0f
-                                        photoScale = 1f
-                                        photoOffsetX = 0f
-                                        photoOffsetY = 0f
-                                        photoBitmapVersion++
-                                    }
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Повернуть 90°", maxLines = 1)
+                        val counterSuffix = if (currentPhotoIndex >= 0 && displayedPhotos.isNotEmpty()) {
+                            " • ${currentPhotoIndex + 1} / ${displayedPhotos.size}"
+                        } else {
+                            ""
                         }
-                        Button(
-                            onClick = {
-                                MainScope().launch {
-                                    val saved = withContext(Dispatchers.IO) {
-                                        VaultCryptoManager.exportPhotoToPublicGallery(
+                        Text(
+                            text = "Папка: ${photo.folder}$counterSuffix",
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        TextButton(onClick = { fullscreenPhoto = null }) {
+                            Text("Закрыть", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color.Black.copy(alpha = 0.75f))
+                            .padding(horizontal = 12.dp, vertical = 12.dp)
+                            .align(Alignment.BottomCenter),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    MainScope().launch {
+                                        val rotatedOk = withContext(Dispatchers.IO) {
+                                            VaultCryptoManager.rotateEncryptedPhoto90(context, photo.fileName)
+                                        }
+                                        if (rotatedOk) {
+                                            photoRotation = 0f
+                                            photoScale = 1f
+                                            photoOffsetX = 0f
+                                            photoOffsetY = 0f
+                                            photoBitmapVersion++
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Повернуть 90°", maxLines = 1)
+                            }
+                            Button(
+                                onClick = {
+                                    MainScope().launch {
+                                        val saved = withContext(Dispatchers.IO) {
+                                            VaultCryptoManager.exportPhotoToPublicGallery(
+                                                context,
+                                                photo.fileName,
+                                                photoRotation
+                                            )
+                                        }
+                                        Toast.makeText(
                                             context,
-                                            photo.fileName,
-                                            photoRotation
-                                        )
+                                            if (saved) "Сохранено в общую галерею!" else "Ошибка сохранения в галерею",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
                                     }
-                                    Toast.makeText(
-                                        context,
-                                        if (saved) "Сохранено в общую галерею!" else "Ошибка сохранения в галерею",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32)),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("В галерею", maxLines = 1)
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32)),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("В галерею", maxLines = 1)
+                            }
                         }
-                    }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { showMoveFolderDialog = true },
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                            modifier = Modifier.weight(1f)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("В папку...", maxLines = 1)
-                        }
-                        Button(
-                            onClick = {
-                                VaultCryptoManager.deletePhoto(context, photo)
-                                photos = VaultCryptoManager.loadPhotoList(context)
-                                fullscreenPhoto = null
-                                Toast.makeText(context, "Фото удалено из сейфа", Toast.LENGTH_SHORT).show()
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Default.Delete, contentDescription = null)
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Удалить", maxLines = 1)
+                            OutlinedButton(
+                                onClick = { showMoveFolderDialog = true },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("В папку...", maxLines = 1)
+                            }
+                            Button(
+                                onClick = {
+                                    val nextPhotoAfterDelete = if (currentPhotoIndex >= 0 && displayedPhotos.size > 1) {
+                                        if (currentPhotoIndex < displayedPhotos.lastIndex) {
+                                            displayedPhotos[currentPhotoIndex + 1]
+                                        } else {
+                                            displayedPhotos[currentPhotoIndex - 1]
+                                        }
+                                    } else {
+                                        null
+                                    }
+                                    VaultCryptoManager.deletePhoto(context, photo)
+                                    photos = VaultCryptoManager.loadPhotoList(context)
+                                    fullscreenPhoto = nextPhotoAfterDelete
+                                    Toast.makeText(context, "Фото удалено из сейфа", Toast.LENGTH_SHORT).show()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.Delete, contentDescription = null)
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Удалить", maxLines = 1)
+                            }
                         }
                     }
                 }
@@ -5626,4 +5699,5 @@ fun PersonalVaultScreen(
         )
     }
 }
+
 
