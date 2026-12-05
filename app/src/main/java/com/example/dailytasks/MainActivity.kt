@@ -3806,7 +3806,9 @@ fun ChatScreen(
     onMessageSent: (SyncRecord) -> Unit
 ) {
     val context = LocalContext.current
-    var messageText by remember { mutableStateOf("") }
+    var messageField by remember {
+        mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(""))
+    }
     var isSending by remember { mutableStateOf(false) }
 
     val chatMessages = records.filter { it.itemType == "chat" }
@@ -3901,8 +3903,8 @@ fun ChatScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             OutlinedTextField(
-                value = messageText,
-                onValueChange = { messageText = it },
+                value = messageField,
+                onValueChange = { messageField = it },
                 placeholder = { Text("Сообщение...") },
                 keyboardOptions = KeyboardOptions(
                     capitalization = KeyboardCapitalization.Sentences,
@@ -3914,7 +3916,7 @@ fun ChatScreen(
             )
             Button(
                 onClick = {
-                    val clean = messageText.trim()
+                    val clean = messageField.text.trim()
                     if (clean.isEmpty()) return@Button
                     val sbUrl = prefs.getString("sb_url", "") ?: ""
                     val sbKey = prefs.getString("sb_key", "") ?: ""
@@ -3941,7 +3943,7 @@ fun ChatScreen(
                         createdAt = System.currentTimeMillis()
                     )
                     isSending = true
-                    messageText = ""
+                    messageField = androidx.compose.ui.text.input.TextFieldValue("")
                     MainScope().launch {
                         val ok = withContext(Dispatchers.IO) { supabaseInsertRecord(sbUrl, sbKey, newMsg) }
                         isSending = false
