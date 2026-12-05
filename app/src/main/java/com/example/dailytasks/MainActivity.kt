@@ -4780,22 +4780,27 @@ fun PersonalVaultScreen(onClose: () -> Unit) {
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(
+                                        Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Button(
                             onClick = {
-                                if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-                                    vaultCamPermLauncher.launch(Manifest.permission.CAMERA)
-                                    return@Button
+                                try {
+                                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                                        vaultCamPermLauncher.launch(Manifest.permission.CAMERA)
+                                        return@Button
+                                    }
+                                    val file = File(context.cacheDir, "vault_tmp_${System.currentTimeMillis()}.jpg")
+                                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                                    tempCameraFile = file
+                                    tempCameraUri = uri
+                                    isPickingMedia = true
+                                    cameraLauncher.launch(uri)
+                                } catch (e: Exception) {
+                                    isPickingMedia = false
+                                    Toast.makeText(context, "Ошибка камеры: ${e.localizedMessage ?: "недоступна"}", Toast.LENGTH_LONG).show()
                                 }
-                                val file = File(context.cacheDir, "vault_tmp_${System.currentTimeMillis()}.jpg")
-                                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                                tempCameraFile = file
-                                tempCameraUri = uri
-                                isPickingMedia = true
-                                cameraLauncher.launch(uri)
                             },
                             modifier = Modifier.weight(1f)
                         ) {
@@ -4803,28 +4808,16 @@ fun PersonalVaultScreen(onClose: () -> Unit) {
                         }
                         OutlinedButton(
                             onClick = {
-                                isPickingMedia = true
-                                val pickIntent = Intent(
-                                    Intent.ACTION_PICK,
-                                    android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-                                ).apply {
-                                    type = "image/*"
-                                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                                }
                                 try {
-                                    galleryLauncher.launch(pickIntent)
-                                } catch (_: Exception) {
-                                    try {
-                                        val fallbackIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                                            type = "image/*"
-                                            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                                            addCategory(Intent.CATEGORY_OPENABLE)
-                                        }
-                                        galleryLauncher.launch(fallbackIntent)
-                                    } catch (_: Exception) {
-                                        isPickingMedia = false
-                                        Toast.makeText(context, "Не удалось открыть галерею", Toast.LENGTH_SHORT).show()
+                                    isPickingMedia = true
+                                    val galleryIntent = Intent(Intent.ACTION_PICK).apply {
+                                        setDataAndType(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image/*")
+                                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                                     }
+                                    galleryLauncher.launch(Intent.createChooser(galleryIntent, "Выберите фото из галереи"))
+                                } catch (e: Exception) {
+                                    isPickingMedia = false
+                                    Toast.makeText(context, "Не удалось открыть галерею: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
                                 }
                             },
                             modifier = Modifier.weight(1f)
