@@ -24,7 +24,29 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.view.WindowManager
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import android.util.Base64
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import java.io.ByteArrayOutputStream
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -1393,7 +1415,7 @@ fun startSyncForegroundService(context: Context) {
 }
 
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ensureTimerNotificationChannel(this)
@@ -1469,6 +1491,7 @@ fun TaskTrackerApp() {
     var activePayoutSyncId by remember { mutableStateOf(prefs.getString("active_payout_sync_id", "") ?: "") }
 
     var showSupabaseSettings by remember { mutableStateOf(false) }
+    var showPersonalVault by remember { mutableStateOf(false) }
     var showServiceMenu by remember { mutableStateOf(false) }
     var lastReadChatTime by remember {
         mutableLongStateOf(prefs.getLong(if (isSponsorRole) "last_read_chat_sponsor" else "last_read_chat_client", 0L))
@@ -2051,6 +2074,19 @@ fun TaskTrackerApp() {
                                     onClick = {
                                         showServiceMenu = false
                                         showSupabaseSettings = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("🔐 Личный сейф") },
+                                    onClick = {
+                                        showServiceMenu = false
+                                        authenticateForVault(
+                                            activity = context as? FragmentActivity,
+                                            onSuccess = { showPersonalVault = true },
+                                            onError = { msg ->
+                                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                            }
+                                        )
                                     }
                                 )
                             }
@@ -2951,6 +2987,11 @@ fun TaskTrackerApp() {
             prefs = prefs,
             isSponsorRole = isSponsorRole,
             onDismiss = { showSupabaseSettings = false }
+        )
+    }
+    if (showPersonalVault) {
+        PersonalVaultScreen(
+            onClose = { showPersonalVault = false }
         )
     }
 }
@@ -4124,4 +4165,736 @@ fun loadOrInitAllTasks(context: Context, prefs: SharedPreferences): List<TaskIte
     saveAllTasks(prefs, initialList)
     return initialList
 }
+// ============================================================================
+// МОДУЛЬ «ЛИЧНЫЙ СЕЙФ» (ШИФРОВАНИЕ ANDROID KEYSTORE + ПАРОЛИ + ФОТОАЛЬБОМ)
+// ============================================================================
+
+data class VaultCredential(
+    val id: String,
+    val service: String,
+    val login: String,
+    val password: String,
+    val note: String
+)
+
+data class VaultPhotoMeta(
+    val id: String,
+    val fileName: String,
+    val createdAt: Long
+)
+
+object VaultCryptoManager {
+    private const val KEY_ALIAS = "DailyTasksPersonalVaultAesKey_v1"
+    private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+    private const val TRANSFORMATION = "AES/GCM/NoPadding"
+
+    private fun getOrCreateSecretKey(): SecretKey {
+        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        val existingKey = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+        if (existingKey != null) return existingKey
+
+        val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        val spec = KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        keyGenerator.init(spec)
+        return keyGenerator.generateKey()
+    }
+
+    fun encryptBytes(plainBytes: ByteArray): ByteArray {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
+        val iv = cipher.iv // 12 байт
+        val cipherText = cipher.doFinal(plainBytes)
+        return ByteArray(1 + iv.size + cipherText.size).apply {
+            this[0] = iv.size.toByte()
+            System.arraycopy(iv, 0, this, 1, iv.size)
+            System.arraycopy(cipherText, 0, this, 1 + iv.size, cipherText.size)
+        }
+    }
+
+    fun decryptBytes(encryptedBytes: ByteArray): ByteArray {
+        if (encryptedBytes.size < 14) return ByteArray(0)
+        val ivLength = encryptedBytes[0].toInt() and 0xFF
+        val iv = encryptedBytes.copyOfRange(1, 1 + ivLength)
+        val cipherText = encryptedBytes.copyOfRange(1 + ivLength, encryptedBytes.size)
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(128, iv))
+        return cipher.doFinal(cipherText)
+    }
+
+    private fun getVaultDir(context: Context): File {
+        return File(context.filesDir, "personal_vault_secure").apply { mkdirs() }
+    }
+
+    fun loadCredentials(context: Context): List<VaultCredential> {
+        return try {
+            val file = File(getVaultDir(context), "creds.enc")
+            if (!file.exists()) return emptyList()
+            val decrypted = decryptBytes(file.readBytes())
+            val arr = JSONArray(String(decrypted, Charsets.UTF_8))
+            val list = mutableListOf<VaultCredential>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                list.add(
+                    VaultCredential(
+                        id = obj.optString("id"),
+                        service = obj.optString("service"),
+                        login = obj.optString("login"),
+                        password = obj.optString("password"),
+                        note = obj.optString("note", "")
+                    )
+                )
+            }
+            list
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveCredentials(context: Context, items: List<VaultCredential>) {
+        try {
+            val arr = JSONArray()
+            for (item in items) {
+                arr.put(JSONObject().apply {
+                    put("id", item.id)
+                    put("service", item.service)
+                    put("login", item.login)
+                    put("password", item.password)
+                    put("note", item.note)
+                })
+            }
+            val encrypted = encryptBytes(arr.toString().toByteArray(Charsets.UTF_8))
+            File(getVaultDir(context), "creds.enc").writeBytes(encrypted)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun loadPhotoList(context: Context): List<VaultPhotoMeta> {
+        return try {
+            val file = File(getVaultDir(context), "photos_index.enc")
+            if (!file.exists()) return emptyList()
+            val decrypted = decryptBytes(file.readBytes())
+            val arr = JSONArray(String(decrypted, Charsets.UTF_8))
+            val list = mutableListOf<VaultPhotoMeta>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val fName = obj.optString("fileName")
+                if (File(getVaultDir(context), fName).exists()) {
+                    list.add(
+                        VaultPhotoMeta(
+                            id = obj.optString("id"),
+                            fileName = fName,
+                            createdAt = obj.optLong("createdAt", 0L)
+                        )
+                    )
+                }
+            }
+            list.sortedByDescending { it.createdAt }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun savePhotoIndex(context: Context, list: List<VaultPhotoMeta>) {
+        try {
+            val arr = JSONArray()
+            for (p in list) {
+                arr.put(JSONObject().apply {
+                    put("id", p.id)
+                    put("fileName", p.fileName)
+                    put("createdAt", p.createdAt)
+                })
+            }
+            val encrypted = encryptBytes(arr.toString().toByteArray(Charsets.UTF_8))
+            File(getVaultDir(context), "photos_index.enc").writeBytes(encrypted)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun addEncryptedPhotoFromBytes(context: Context, rawImageBytes: ByteArray): VaultPhotoMeta? {
+        return try {
+            val id = UUID.randomUUID().toString()
+            val fileName = "vimg_${System.currentTimeMillis()}_${id.take(6)}.enc"
+            val encrypted = encryptBytes(rawImageBytes)
+            File(getVaultDir(context), fileName).writeBytes(encrypted)
+            val meta = VaultPhotoMeta(id = id, fileName = fileName, createdAt = System.currentTimeMillis())
+            val updated = listOf(meta) + loadPhotoList(context)
+            savePhotoIndex(context, updated)
+            meta
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun decryptPhotoBitmap(context: Context, fileName: String): android.graphics.Bitmap? {
+        return try {
+            val file = File(getVaultDir(context), fileName)
+            if (!file.exists()) return null
+            val plainBytes = decryptBytes(file.readBytes())
+            BitmapFactory.decodeByteArray(plainBytes, 0, plainBytes.size)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun deletePhoto(context: Context, photo: VaultPhotoMeta) {
+        try {
+            File(getVaultDir(context), photo.fileName).delete()
+            val updated = loadPhotoList(context).filter { it.id != photo.id }
+            savePhotoIndex(context, updated)
+        } catch (_: Exception) {
+        }
+    }
+}
+
+fun authenticateForVault(
+    activity: FragmentActivity?,
+    onSuccess: () -> Unit,
+    onError: (String) -> Unit
+) {
+    if (activity == null) {
+        onError("Ошибка инициализации окна")
+        return
+    }
+    val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+        BiometricManager.Authenticators.BIOMETRIC_WEAK or
+        BiometricManager.Authenticators.DEVICE_CREDENTIAL
+
+    val biometricManager = BiometricManager.from(activity)
+    if (biometricManager.canAuthenticate(authenticators) != BiometricManager.BIOMETRIC_SUCCESS) {
+        onError("Включите отпечаток пальца или PIN-код блокировки экрана в настройках телефона")
+        return
+    }
+
+    val executor = ContextCompat.getMainExecutor(activity)
+    val prompt = BiometricPrompt(
+        activity,
+        executor,
+        object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                super.onAuthenticationSucceeded(result)
+                onSuccess()
+            }
+
+            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                super.onAuthenticationError(errorCode, errString)
+                if (errorCode != BiometricPrompt.ERROR_USER_CANCELED &&
+                    errorCode != BiometricPrompt.ERROR_NEGATIVE_BUTTON
+                ) {
+                    onError(errString.toString())
+                }
+            }
+        }
+    )
+
+    val promptInfo = BiometricPrompt.PromptInfo.Builder()
+        .setTitle("Личный сейф")
+        .setSubtitle("Подтвердите личность отпечатком пальца или PIN-кодом")
+        .setAllowedAuthenticators(authenticators)
+        .build()
+
+    prompt.authenticate(promptInfo)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PersonalVaultScreen(onClose: () -> Unit) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // Запрет скриншотов (FLAG_SECURE) и автоблокировка при сворачивании приложения
+    DisposableEffect(lifecycleOwner) {
+        val window = (context as? android.app.Activity)?.window
+        window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                onClose()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    var vaultTab by remember { mutableIntStateOf(0) }
+    var credentials by remember { mutableStateOf(VaultCryptoManager.loadCredentials(context)) }
+    var photos by remember { mutableStateOf(VaultCryptoManager.loadPhotoList(context)) }
+    var searchQuery by remember { mutableStateOf("") }
+    var visiblePasswordIds by remember { mutableStateOf(emptySet<String>()) }
+    var showAddCredDialog by remember { mutableStateOf(false) }
+    var editingCred by remember { mutableStateOf<VaultCredential?>(null) }
+    var fullscreenPhoto by remember { mutableStateOf<VaultPhotoMeta?>(null) }
+
+    var tempCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var tempCameraFile by remember { mutableStateOf<File?>(null) }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val file = tempCameraFile
+        if (success && file != null && file.exists()) {
+            MainScope().launch {
+                val added = withContext(Dispatchers.IO) {
+                    val bytes = file.readBytes()
+                    file.delete()
+                    VaultCryptoManager.addEncryptedPhotoFromBytes(context, bytes)
+                }
+                if (added != null) {
+                    photos = VaultCryptoManager.loadPhotoList(context)
+                    Toast.makeText(context, "Фото зашифровано и добавлено в сейф", Toast.LENGTH_SHORT).show()
+                }
+            }
+        } else {
+            file?.delete()
+        }
+    }
+
+    val galleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            MainScope().launch {
+                val added = withContext(Dispatchers.IO) {
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    if (bytes != null) VaultCryptoManager.addEncryptedPhotoFromBytes(context, bytes) else null
+                }
+                if (added != null) {
+                    photos = VaultCryptoManager.loadPhotoList(context)
+                    Toast.makeText(context, "Фото импортировано в сейф", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    fun copyWithAutoClear(label: String, secretText: String, isPassword: Boolean) {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, secretText))
+        Toast.makeText(
+            context,
+            if (isPassword) "Пароль скопирован (очистится через 30 сек.)" else "$label скопирован",
+            Toast.LENGTH_SHORT
+        ).show()
+        if (isPassword) {
+            MainScope().launch {
+                delay(30_000L)
+                val current = clipboard.primaryClip?.getItemAt(0)?.text?.toString()
+                if (current == secretText) {
+                    clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
+                }
+            }
+        }
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        Scaffold(
+            topBar = {
+                Column {
+                    TopAppBar(
+                        title = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Lock, contentDescription = null, tint = Color(0xFF2E7D32))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Личный сейф", fontWeight = FontWeight.Bold)
+                            }
+                        },
+                        actions = {
+                            TextButton(onClick = onClose) {
+                                Text("Закрыть", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val tabs = listOf("Пароли (${credentials.size})", "Фотоальбом (${photos.size})")
+                        tabs.forEachIndexed { idx, title ->
+                            val selected = vaultTab == idx
+                            Button(
+                                onClick = { vaultTab = idx },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(title, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            if (vaultTab == 0) {
+                val filtered = remember(credentials, searchQuery) {
+                    if (searchQuery.isBlank()) credentials
+                    else credentials.filter {
+                        it.service.contains(searchQuery, ignoreCase = true) ||
+                            it.login.contains(searchQuery, ignoreCase = true) ||
+                            it.note.contains(searchQuery, ignoreCase = true)
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = { Text("Поиск по названию...") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                editingCred = null
+                                showAddCredDialog = true
+                            }
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = "Добавить")
+                        }
+                    }
+
+                    if (filtered.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "Записей пока нет. Нажмите + чтобы добавить логин и пароль.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(filtered, key = { it.id }) { item ->
+                                val isPassVisible = item.id in visiblePasswordIds
+                                Card(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = item.service,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Row {
+                                                TextButton(onClick = {
+                                                    editingCred = item
+                                                    showAddCredDialog = true
+                                                }) {
+                                                    Text("Изм.")
+                                                }
+                                                TextButton(onClick = {
+                                                    val updated = credentials.filter { it.id != item.id }
+                                                    credentials = updated
+                                                    VaultCryptoManager.saveCredentials(context, updated)
+                                                }) {
+                                                    Text("Удал.", color = MaterialTheme.colorScheme.error)
+                                                }
+                                            }
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "Логин: ${item.login}",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            OutlinedButton(onClick = { copyWithAutoClear("Логин", item.login, false) }) {
+                                                Text("Копир.")
+                                            }
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "Пароль: ${if (isPassVisible) item.password else "••••••••"}",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                OutlinedButton(onClick = {
+                                                    visiblePasswordIds = if (isPassVisible) {
+                                                        visiblePasswordIds - item.id
+                                                    } else {
+                                                        visiblePasswordIds + item.id
+                                                    }
+                                                }) {
+                                                    Text(if (isPassVisible) "Скрыть" else "Показ.")
+                                                }
+                                                Button(onClick = { copyWithAutoClear("Пароль", item.password, true) }) {
+                                                    Text("Копир.")
+                                                }
+                                            }
+                                        }
+
+                                        if (item.note.isNotBlank()) {
+                                            Text(
+                                                text = "Заметка: ${item.note}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                val file = File(context.cacheDir, "vault_tmp_${System.currentTimeMillis()}.jpg")
+                                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                                tempCameraFile = file
+                                tempCameraUri = uri
+                                cameraLauncher.launch(uri)
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Снять фото")
+                        }
+                        OutlinedButton(
+                            onClick = { galleryLauncher.launch("image/*") },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Из галереи")
+                        }
+                    }
+
+                    if (photos.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "Секретный фотоальбом пуст.\nВсе фото шифруются AES-256 и не видны в галерее телефона.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(3),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(photos, key = { it.id }) { photo ->
+                                var bmp by remember(photo.id) { mutableStateOf<android.graphics.Bitmap?>(null) }
+                                LaunchedEffect(photo.id) {
+                                    bmp = withContext(Dispatchers.IO) {
+                                        VaultCryptoManager.decryptPhotoBitmap(context, photo.fileName)
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .height(110.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color.DarkGray)
+                                        .clickable { fullscreenPhoto = photo },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (bmp != null) {
+                                        Image(
+                                            bitmap = bmp!!.asImageBitmap(),
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAddCredDialog) {
+        var service by remember { mutableStateOf(editingCred?.service ?: "") }
+        var login by remember { mutableStateOf(editingCred?.login ?: "") }
+        var password by remember { mutableStateOf(editingCred?.password ?: "") }
+        var note by remember { mutableStateOf(editingCred?.note ?: "") }
+
+        AlertDialog(
+            onDismissRequest = { showAddCredDialog = false },
+            title = { Text(if (editingCred == null) "Новая запись в сейф" else "Редактировать запись") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = service,
+                        onValueChange = { service = it },
+                        label = { Text("Сервис / Сайт") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = login,
+                        onValueChange = { login = it },
+                        label = { Text("Логин / Телефон / Email") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("Пароль") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = note,
+                        onValueChange = { note = it },
+                        label = { Text("Заметка (необязательно)") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (service.isBlank() || login.isBlank() || password.isBlank()) {
+                            Toast.makeText(context, "Заполните сервис, логин и пароль", Toast.LENGTH_SHORT).show()
+                            return@Button
+                        }
+                        val updatedList = if (editingCred == null) {
+                            listOf(
+                                VaultCredential(
+                                    id = UUID.randomUUID().toString(),
+                                    service = service.trim(),
+                                    login = login.trim(),
+                                    password = password.trim(),
+                                    note = note.trim()
+                                )
+                            ) + credentials
+                        } else {
+                            credentials.map {
+                                if (it.id == editingCred!!.id) {
+                                    it.copy(
+                                        service = service.trim(),
+                                        login = login.trim(),
+                                        password = password.trim(),
+                                        note = note.trim()
+                                    )
+                                } else it
+                            }
+                        }
+                        credentials = updatedList
+                        VaultCryptoManager.saveCredentials(context, updatedList)
+                        showAddCredDialog = false
+                    }
+                ) {
+                    Text("Сохранить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddCredDialog = false }) {
+                    Text("Отмена")
+                }
+            }
+        )
+    }
+
+    fullscreenPhoto?.let { photo ->
+        var fullBmp by remember(photo.id) { mutableStateOf<android.graphics.Bitmap?>(null) }
+        LaunchedEffect(photo.id) {
+            fullBmp = withContext(Dispatchers.IO) {
+                VaultCryptoManager.decryptPhotoBitmap(context, photo.fileName)
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { fullscreenPhoto = null },
+            title = { Text("Секретное фото") },
+            text = {
+                if (fullBmp != null) {
+                    Image(
+                        bitmap = fullBmp!!.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 380.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                    )
+                } else {
+                    Text("Расшифровка...")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { fullscreenPhoto = null }) {
+                    Text("Закрыть")
+                }
+            },
+            dismissButton = {
+                Button(
+                    onClick = {
+                        VaultCryptoManager.deletePhoto(context, photo)
+                        photos = VaultCryptoManager.loadPhotoList(context)
+                        fullscreenPhoto = null
+                        Toast.makeText(context, "Фото удалено из сейфа", Toast.LENGTH_SHORT).show()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Icon(Icons.Default.Delete, contentDescription = null)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Удалить")
+                }
+            }
+        )
+    }
+}
+
 
