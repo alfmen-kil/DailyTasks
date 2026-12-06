@@ -58,6 +58,23 @@ private val DarkOnSurface = Color(0xFFDFE4DF)
 private val DarkOnSurfaceVariant = Color(0xFFBFC9C2)
 private val DarkOutline = Color(0xFF8A938C)
 
+val reviewBg = Color(0xFFFFECB3)
+val reviewAccent = Color(0xFFE65100)
+
+val goldenBgStart = Color(0xFFFFF8E1)
+val goldenBgEnd = Color(0xFFFFECB3)
+val goldenContainer = Color(0xFFFFF8E1)
+val goldenAccent = Color(0xFFFFA000)
+
+val runningBg = Color(0xFFFFF3E0)
+val runningAccent = Color(0xFFEF6C00)
+val activeContainer = Color(0xFFFFF3E0)
+val activeAccent = Color(0xFFEF6C00)
+
+val doneBg = Color(0xFFE8F5E9)
+val doneContainer = Color(0xFFE8F5E9)
+val doneAccent = Color(0xFF2E7D32)
+
 val LightColorScheme = lightColorScheme(
     primary = EmeraldLightPrimary,
     onPrimary = EmeraldLightOnPrimary,
