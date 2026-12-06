@@ -5,6 +5,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
@@ -45,6 +46,22 @@ val LocalTaskStatusColors = staticCompositionLocalOf {
         partnerBubbleBg = Color(0xFFEBEFEF)
     )
 }
+
+val reviewBg: Color @Composable @ReadOnlyComposable get() = LocalTaskStatusColors.current.reviewBg
+val reviewAccent: Color @Composable @ReadOnlyComposable get() = LocalTaskStatusColors.current.reviewAccent
+val goldenBgStart: Color @Composable @ReadOnlyComposable get() = LocalTaskStatusColors.current.goldenBgStart
+val goldenBgEnd: Color @Composable @ReadOnlyComposable get() = LocalTaskStatusColors.current.goldenBgEnd
+val goldenContainer: Color @Composable @ReadOnlyComposable get() = LocalTaskStatusColors.current.goldenContainer
+val goldenAccent: Color @Composable @ReadOnlyComposable get() = LocalTaskStatusColors.current.goldenAccent
+val runningBg: Color @Composable @ReadOnlyComposable get() = LocalTaskStatusColors.current.runningBg
+val runningAccent: Color @Composable @ReadOnlyComposable get() = LocalTaskStatusColors.current.runningAccent
+val activeContainer: Color @Composable @ReadOnlyComposable get() = LocalTaskStatusColors.current.activeContainer
+val activeAccent: Color @Composable @ReadOnlyComposable get() = LocalTaskStatusColors.current.activeAccent
+val doneBg: Color @Composable @ReadOnlyComposable get() = LocalTaskStatusColors.current.doneBg
+val doneContainer: Color @Composable @ReadOnlyComposable get() = LocalTaskStatusColors.current.doneContainer
+val doneAccent: Color @Composable @ReadOnlyComposable get() = LocalTaskStatusColors.current.doneAccent
+val myBubbleBg: Color @Composable @ReadOnlyComposable get() = LocalTaskStatusColors.current.myBubbleBg
+val partnerBubbleBg: Color @Composable @ReadOnlyComposable get() = LocalTaskStatusColors.current.partnerBubbleBg
 
 private val LightColorScheme = lightColorScheme(
     primary = Color(0xFF1B6D4C),
