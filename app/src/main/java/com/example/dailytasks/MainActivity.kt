@@ -4202,7 +4202,12 @@ fun getOrGenerateTodayTaskIds(
         candidates.randomOrNull()?.let { poolFromOtherGroups.add(it) }
     }
 
-    val remainingSlots = (MAX_DAILY_TASKS - chosenIds.size).coerceAtLeast(0)
+    val remainingSlots = if (isRemote) {
+        MAX_DAILY_TASKS
+    } else {
+        (MAX_DAILY_TASKS - chosenIds.size).coerceAtLeast(0)
+    }
+
     if (remainingSlots > 0 && poolFromOtherGroups.isNotEmpty()) {
         chosenIds.addAll(poolFromOtherGroups.shuffled().take(remainingSlots).map { it.id })
     }
