@@ -9,6 +9,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+val doneAccent = Color(0xFF2E7D32)
+val goldenAccent = Color(0xFFFFA000)
 
 // Изумрудно-золотая палитра (Светлая тема)
 private val EmeraldLightPrimary = Color(0xFF1B6D4E)
