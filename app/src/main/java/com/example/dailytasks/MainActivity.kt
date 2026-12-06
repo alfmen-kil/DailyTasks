@@ -1179,8 +1179,7 @@ fun TaskTrackerApp(
 
                                     if (sbUrl.isNotBlank() && sbKey.isNotBlank()) {
                                         val tasksDesc = if (completedTodayTitles.isNotEmpty()) {
-                                            completedTodayTitles.joinToString("
-") { "• $it" }
+                                            completedTodayTitles.joinToString("") { "• $it" }
                                         } else {
                                             "• Все задания дня выполнены"
                                         }
@@ -2209,4 +2208,3 @@ fun TaskCard(
     }
 }
 
-}
