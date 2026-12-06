@@ -1,67 +1,15 @@
 package com.example.dailytasks
 
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
-data class TaskStatusColors(
-    val reviewBg: Color,
-    val reviewAccent: Color,
-    val goldenBgStart: Color,
-    val goldenBgEnd: Color,
-    val goldenContainer: Color,
-    val goldenAccent: Color,
-    val runningBg: Color,
-    val runningAccent: Color,
-    val activeContainer: Color,
-    val activeAccent: Color,
-    val doneBg: Color,
-    val doneContainer: Color,
-    val doneAccent: Color,
-    val myBubbleBg: Color,
-    val partnerBubbleBg: Color
-)
-
-val LocalTaskStatusColors = staticCompositionLocalOf {
-    TaskStatusColors(
-        reviewBg = Color(0xFFFFECB3),
-        reviewAccent = Color(0xFFE65100),
-        goldenBgStart = Color(0xFFFFF8E1),
-        goldenBgEnd = Color(0xFFFFECB3),
-        goldenContainer = Color(0xFFFFF8E1),
-        goldenAccent = Color(0xFFFFA000),
-        runningBg = Color(0xFFFFF3E0),
-        runningAccent = Color(0xFFEF6C00),
-        activeContainer = Color(0xFFFFF3E0),
-        activeAccent = Color(0xFFEF6C00),
-        doneBg = Color(0xFFE8F5E9),
-        doneContainer = Color(0xFFE8F5E9),
-        doneAccent = Color(0xFF2E7D32),
-        myBubbleBg = Color(0xFFDFF3E9),
-        partnerBubbleBg = Color(0xFFEBEFEF)
-    )
-}
-
-val reviewBg: Color @Composable @ReadOnlyComposable get() = LocalTaskStatusColors.current.reviewBg
-val reviewAccent: Color @Composable @ReadOnlyComposable get() = LocalTaskStatusColors.current.reviewAccent
-val goldenBgStart: Color @Composable @ReadOnlyComposable get() = LocalTaskStatusColors.current.goldenBgStart
-val goldenBgEnd: Color @Composable @ReadOnlyComposable get() = LocalTaskStatusColors.current.goldenBgEnd
-val goldenContainer: Color @Composable @ReadOnlyComposable get() = LocalTaskStatusColors.current.goldenContainer
-val goldenAccent: Color @Composable @ReadOnlyComposable get() = LocalTaskStatusColors.current.goldenAccent
-val runningBg: Color @Composable @ReadOnlyComposable get() = LocalTaskStatusColors.current.runningBg
-val runningAccent: Color @Composable @ReadOnlyComposable get() = LocalTaskStatusColors.current.runningAccent
-val activeContainer: Color @Composable @ReadOnlyComposable get() = LocalTaskStatusColors.current.activeContainer
-val activeAccent: Color @Composable @ReadOnlyComposable get() = LocalTaskStatusColors.current.activeAccent
-val doneBg: Color @Composable @ReadOnlyComposable get() = LocalTaskStatusColors.current.doneBg
-val doneContainer: Color @Composable @ReadOnlyComposable get() = LocalTaskStatusColors.current.doneContainer
-val doneAccent: Color @Composable @ReadOnlyComposable get() = LocalTaskStatusColors.current.doneAccent
-val myBubbleBg: Color @Composable @ReadOnlyComposable get() = LocalTaskStatusColors.current.myBubbleBg
-val partnerBubbleBg: Color @Composable @ReadOnlyComposable get() = LocalTaskStatusColors.current.partnerBubbleBg
+val LocalIsDarkTheme = staticCompositionLocalOf { false }
 
 private val LightColorScheme = lightColorScheme(
     primary = Color(0xFF1B6D4C),
@@ -93,51 +41,60 @@ private val DarkColorScheme = darkColorScheme(
     onSurfaceVariant = Color(0xFFBFC9C3)
 )
 
+object TaskStatusColors {
+    @Composable
+    fun reviewBg(): Color = if (LocalIsDarkTheme.current) Color(0xFF3E2723) else Color(0xFFFFECB3)
+
+    @Composable
+    fun reviewAccent(): Color = if (LocalIsDarkTheme.current) Color(0xFFFFB74D) else Color(0xFFE65100)
+
+    @Composable
+    fun goldenBgStart(): Color = if (LocalIsDarkTheme.current) Color(0xFF332900) else Color(0xFFFFF8E1)
+
+    @Composable
+    fun goldenBgEnd(): Color = if (LocalIsDarkTheme.current) Color(0xFF4A3B00) else Color(0xFFFFECB3)
+
+    @Composable
+    fun goldenContainer(): Color = if (LocalIsDarkTheme.current) Color(0xFF332900) else Color(0xFFFFF8E1)
+
+    @Composable
+    fun goldenAccent(): Color = if (LocalIsDarkTheme.current) Color(0xFFFFCA28) else Color(0xFFFFA000)
+
+    @Composable
+    fun runningBg(): Color = if (LocalIsDarkTheme.current) Color(0xFF331D00) else Color(0xFFFFF3E0)
+
+    @Composable
+    fun runningAccent(): Color = if (LocalIsDarkTheme.current) Color(0xFFFF9800) else Color(0xFFEF6C00)
+
+    @Composable
+    fun activeContainer(): Color = if (LocalIsDarkTheme.current) Color(0xFF331D00) else Color(0xFFFFF3E0)
+
+    @Composable
+    fun activeAccent(): Color = if (LocalIsDarkTheme.current) Color(0xFFFF9800) else Color(0xFFEF6C00)
+
+    @Composable
+    fun doneBg(): Color = if (LocalIsDarkTheme.current) Color(0xFF132E1E) else Color(0xFFE8F5E9)
+
+    @Composable
+    fun doneContainer(): Color = if (LocalIsDarkTheme.current) Color(0xFF132E1E) else Color(0xFFE8F5E9)
+
+    @Composable
+    fun doneAccent(): Color = if (LocalIsDarkTheme.current) Color(0xFF66BB6A) else Color(0xFF2E7D32)
+
+    @Composable
+    fun myBubbleBg(): Color = if (LocalIsDarkTheme.current) Color(0xFF1A3A2E) else Color(0xFFDFF3E9)
+
+    @Composable
+    fun partnerBubbleBg(): Color = if (LocalIsDarkTheme.current) Color(0xFF252A28) else Color(0xFFEBEFEF)
+}
+
 @Composable
 fun DailyTasksTheme(
-    darkTheme: Boolean = false,
+    darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit
 ) {
     val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
-    val statusColors = if (darkTheme) {
-        TaskStatusColors(
-            reviewBg = Color(0xFF3E2723),
-            reviewAccent = Color(0xFFFFB74D),
-            goldenBgStart = Color(0xFF332900),
-            goldenBgEnd = Color(0xFF4A3B00),
-            goldenContainer = Color(0xFF332900),
-            goldenAccent = Color(0xFFFFCA28),
-            runningBg = Color(0xFF331D00),
-            runningAccent = Color(0xFFFF9800),
-            activeContainer = Color(0xFF331D00),
-            activeAccent = Color(0xFFFF9800),
-            doneBg = Color(0xFF132E1E),
-            doneContainer = Color(0xFF132E1E),
-            doneAccent = Color(0xFF66BB6A),
-            myBubbleBg = Color(0xFF1A3A2E),
-            partnerBubbleBg = Color(0xFF252A28)
-        )
-    } else {
-        TaskStatusColors(
-            reviewBg = Color(0xFFFFECB3),
-            reviewAccent = Color(0xFFE65100),
-            goldenBgStart = Color(0xFFFFF8E1),
-            goldenBgEnd = Color(0xFFFFECB3),
-            goldenContainer = Color(0xFFFFF8E1),
-            goldenAccent = Color(0xFFFFA000),
-            runningBg = Color(0xFFFFF3E0),
-            runningAccent = Color(0xFFEF6C00),
-            activeContainer = Color(0xFFFFF3E0),
-            activeAccent = Color(0xFFEF6C00),
-            doneBg = Color(0xFFE8F5E9),
-            doneContainer = Color(0xFFE8F5E9),
-            doneAccent = Color(0xFF2E7D32),
-            myBubbleBg = Color(0xFFDFF3E9),
-            partnerBubbleBg = Color(0xFFEBEFEF)
-        )
-    }
-
-    CompositionLocalProvider(LocalTaskStatusColors provides statusColors) {
+    CompositionLocalProvider(LocalIsDarkTheme provides darkTheme) {
         MaterialTheme(
             colorScheme = colorScheme,
             content = content
