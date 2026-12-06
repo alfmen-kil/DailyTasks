@@ -716,8 +716,7 @@ fun TaskTrackerApp(
                     modifier = Modifier.size(64.dp)
                 )
                 Text(
-                    text = "Поздравляю!
-Задания дня выполнены!",
+                    text = "Поздравляю!\nЗадания дня выполнены!",
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFF4E342E),
