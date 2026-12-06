@@ -4884,10 +4884,12 @@ fun PersonalVaultScreen(
     var credentials by remember { mutableStateOf(VaultCryptoManager.loadCredentials(context)) }
     var folders by remember { mutableStateOf(VaultCryptoManager.loadFolders(context)) }
     var selectedFolder by remember { mutableStateOf("Все") }
+    var isFolderDropdownExpanded by remember { mutableStateOf(false) }
     var photos by remember(photosRefreshTrigger) { mutableStateOf(VaultCryptoManager.loadPhotoList(context)) }
 
     var searchQuery by remember { mutableStateOf("") }
     var visiblePasswordIds by remember { mutableStateOf(emptySet<String>()) }
+    var expandedCredIds by remember { mutableStateOf(emptySet<String>()) }
     var showAddCredDialog by remember { mutableStateOf(false) }
     var editingCred by remember { mutableStateOf<VaultCredential?>(null) }
 
@@ -4895,13 +4897,31 @@ fun PersonalVaultScreen(
     var folderToDelete by remember { mutableStateOf<String?>(null) }
 
     var fullscreenPhoto by remember { mutableStateOf<VaultPhotoMeta?>(null) }
-    var showPhotoControls by remember(fullscreenPhoto?.id) { mutableStateOf(true) }
+    var showPhotoControls by remember(fullscreenPhoto != null) { mutableStateOf(true) }
     var photoRotation by remember(fullscreenPhoto?.id) { mutableStateOf(0f) }
     var photoScale by remember(fullscreenPhoto?.id) { mutableStateOf(1f) }
     var photoOffsetX by remember(fullscreenPhoto?.id) { mutableStateOf(0f) }
     var photoOffsetY by remember(fullscreenPhoto?.id) { mutableStateOf(0f) }
     var showMoveFolderDialog by remember { mutableStateOf(false) }
     var photoBitmapVersion by remember { mutableIntStateOf(0) }
+
+    val isFullscreenActive = fullscreenPhoto != null
+    DisposableEffect(isFullscreenActive, showPhotoControls) {
+        val window = (context as? android.app.Activity)?.window
+        val insetsController = window?.let {
+            androidx.core.view.WindowCompat.getInsetsController(it, it.decorView)
+        }
+        if (isFullscreenActive && !showPhotoControls) {
+            insetsController?.systemBarsBehavior =
+                androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            insetsController?.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        } else {
+            insetsController?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose {
+            insetsController?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
+    }
 
     val displayedPhotos = remember(photos, selectedFolder) {
         if (selectedFolder == "Все") photos
@@ -5022,18 +5042,34 @@ fun PersonalVaultScreen(
                         }
                     } else {
                         LazyColumn(
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
                             items(filtered, key = { it.id }) { item ->
+                                val isExpanded = item.id in expandedCredIds
                                 val isPassVisible = item.id in visiblePasswordIds
+
                                 Card(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            if (isExpanded) {
+                                                expandedCredIds = expandedCredIds - item.id
+                                                visiblePasswordIds = visiblePasswordIds - item.id
+                                            } else {
+                                                expandedCredIds = expandedCredIds + item.id
+                                            }
+                                        },
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceVariant
+                                    )
                                 ) {
                                     Column(
-                                        modifier = Modifier.padding(14.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
@@ -5043,9 +5079,74 @@ fun PersonalVaultScreen(
                                             Text(
                                                 text = item.service,
                                                 style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.Bold
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.weight(1f)
                                             )
-                                            Row {
+                                            Text(
+                                                text = if (isExpanded) "▲" else "▼",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+
+                                        if (isExpanded) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "Логин: ${item.login}",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                OutlinedButton(
+                                                    onClick = { copyWithAutoClear("Логин", item.login, false) }
+                                                ) {
+                                                    Text("Копир.")
+                                                }
+                                            }
+
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "Пароль: ${if (isPassVisible) item.password else "••••••••"}",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    OutlinedButton(onClick = {
+                                                        visiblePasswordIds = if (isPassVisible) {
+                                                            visiblePasswordIds - item.id
+                                                        } else {
+                                                            visiblePasswordIds + item.id
+                                                        }
+                                                    }) {
+                                                        Text(if (isPassVisible) "Скрыть" else "Показ.")
+                                                    }
+                                                    Button(
+                                                        onClick = { copyWithAutoClear("Пароль", item.password, true) }
+                                                    ) {
+                                                        Text("Копир.")
+                                                    }
+                                                }
+                                            }
+
+                                            if (item.note.isNotBlank()) {
+                                                Text(
+                                                    text = "Заметка: ${item.note}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.End
+                                            ) {
                                                 TextButton(onClick = {
                                                     editingCred = item
                                                     showAddCredDialog = true
@@ -5055,60 +5156,13 @@ fun PersonalVaultScreen(
                                                 TextButton(onClick = {
                                                     val updated = credentials.filter { it.id != item.id }
                                                     credentials = updated
+                                                    expandedCredIds = expandedCredIds - item.id
+                                                    visiblePasswordIds = visiblePasswordIds - item.id
                                                     VaultCryptoManager.saveCredentials(context, updated)
                                                 }) {
                                                     Text("Удал.", color = MaterialTheme.colorScheme.error)
                                                 }
                                             }
-                                        }
-
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = "Логин: ${item.login}",
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            OutlinedButton(onClick = { copyWithAutoClear("Логин", item.login, false) }) {
-                                                Text("Копир.")
-                                            }
-                                        }
-
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = "Пароль: ${if (isPassVisible) item.password else "••••••••"}",
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                OutlinedButton(onClick = {
-                                                    visiblePasswordIds = if (isPassVisible) {
-                                                        visiblePasswordIds - item.id
-                                                    } else {
-                                                        visiblePasswordIds + item.id
-                                                    }
-                                                }) {
-                                                    Text(if (isPassVisible) "Скрыть" else "Показ.")
-                                                }
-                                                Button(onClick = { copyWithAutoClear("Пароль", item.password, true) }) {
-                                                    Text("Копир.")
-                                                }
-                                            }
-                                        }
-
-                                        if (item.note.isNotBlank()) {
-                                            Text(
-                                                text = "Заметка: ${item.note}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
                                         }
                                     }
                                 }
@@ -5124,53 +5178,85 @@ fun PersonalVaultScreen(
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    androidx.compose.foundation.lazy.LazyRow(
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val allTabs = listOf("Все") + folders
-                        items(allTabs) { folderName ->
-                            val isSel = selectedFolder == folderName
-                            val countInFolder = if (folderName == "Все") photos.size else photos.count { it.folder == folderName }
-                            Button(
-                                onClick = { selectedFolder = folderName },
-                                shape = RoundedCornerShape(20.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (isSel) Color(0xFF2E7D32) else MaterialTheme.colorScheme.surfaceVariant,
-                                    contentColor = if (isSel) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                        Box(modifier = Modifier.weight(1f)) {
+                            val selectedCount = if (selectedFolder == "Все") {
+                                photos.size
+                            } else {
+                                photos.count { it.folder == selectedFolder }
+                            }
+                            OutlinedButton(
+                                onClick = { isFolderDropdownExpanded = true },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Папка: $selectedFolder ($selectedCount)",
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                    Text(text = if (isFolderDropdownExpanded) "▲" else "▼")
+                                }
+                            }
+
+                            DropdownMenu(
+                                expanded = isFolderDropdownExpanded,
+                                onDismissRequest = { isFolderDropdownExpanded = false }
+                            ) {
+                                val allTabs = listOf("Все") + folders
+                                allTabs.forEach { folderName ->
+                                    val countInFolder = if (folderName == "Все") {
+                                        photos.size
+                                    } else {
+                                        photos.count { it.folder == folderName }
+                                    }
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "$folderName ($countInFolder)",
+                                                fontWeight = if (selectedFolder == folderName) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        },
+                                        onClick = {
+                                            selectedFolder = folderName
+                                            isFolderDropdownExpanded = false
+                                        }
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "+ Создать папку",
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    },
+                                    onClick = {
+                                        isFolderDropdownExpanded = false
+                                        showCreateFolderDialog = true
+                                    }
+                                )
+                            }
+                        }
+
+                        if (selectedFolder != "Все" && selectedFolder != "Общие") {
+                            OutlinedButton(
+                                onClick = { folderToDelete = selectedFolder },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.error
                                 )
                             ) {
-                                Text("$folderName ($countInFolder)", style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
-                        item {
-                            OutlinedButton(
-                                onClick = { showCreateFolderDialog = true },
-                                shape = RoundedCornerShape(20.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Icon(Icons.Default.Add, contentDescription = null)
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Папка", style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
-                    }
-
-                    if (selectedFolder != "Все" && selectedFolder != "Общие") {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Раздел: $selectedFolder",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            TextButton(onClick = { folderToDelete = selectedFolder }) {
-                                Text("Удалить папку", color = MaterialTheme.colorScheme.error)
+                                Icon(Icons.Default.Delete, contentDescription = "Удалить папку")
                             }
                         }
                     }
@@ -5703,5 +5789,3 @@ fun PersonalVaultScreen(
         )
     }
 }
-
-
