@@ -296,6 +296,7 @@ fun TaskTrackerApp(
     }
 
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var myLastSyncSuccessAt by remember { mutableLongStateOf(0L) }
 
     fun saveAll(newBalance: Int, updatedAllTasks: List<TaskItem>, pushBalanceToServer: Boolean = true) {
         totalBalanceRub = newBalance
@@ -407,7 +408,7 @@ fun TaskTrackerApp(
             val sbUrl = prefs.getString("sb_url", "") ?: ""
             val sbKey = prefs.getString("sb_key", "") ?: ""
             if (sbUrl.isNotBlank() && sbKey.isNotBlank()) {
-                if (heartbeatCounter % 5 == 0) {
+                if (heartbeatCounter % 3 == 0) {
                     val myBattery = getBatteryLevelPercent(context)
                     withContext(Dispatchers.IO) {
                         supabaseSyncPresence(sbUrl, sbKey, currentIsSponsor, myBattery)
@@ -418,6 +419,9 @@ fun TaskTrackerApp(
                 val records = withContext(Dispatchers.IO) { supabaseFetchAllRecords(sbUrl, sbKey) }
                 if (records.isNotEmpty() || syncRecords.isNotEmpty()) {
                     syncRecords = records
+                }
+                if (records.isNotEmpty()) {
+                    myLastSyncSuccessAt = System.currentTimeMillis()
                 }
 
                 val serverBalanceRec = records.firstOrNull { it.id == "day_balance_state" }
@@ -780,63 +784,85 @@ fun TaskTrackerApp(
                         val partnerName = if (isSponsorRole) "Клиент" else "Спонсор"
                         val partnerRec = syncRecords.firstOrNull { it.id == partnerId }
                         val partnerServerTs = partnerRec?.createdAt ?: 0L
-                        var lastSeenServerTs by remember(partnerId) { mutableLongStateOf(0L) }
-                        var localSeenAt by remember(partnerId) { mutableLongStateOf(0L) }
-                        if (partnerServerTs > 0L && partnerServerTs != lastSeenServerTs) {
-                            lastSeenServerTs = partnerServerTs
-                            localSeenAt = System.currentTimeMillis()
-                        }
-                        val isPartnerOnline = localSeenAt > 0L && (nowMillis - localSeenAt) <= 60_000L
                         val partnerBattery = partnerRec?.rewardRub
 
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = "Баланс: $totalBalanceRub ₽",
-                                    fontWeight = FontWeight.Bold,
-                                    style = MaterialTheme.typography.titleLarge
-                                )
+                        val diffMs = if (partnerServerTs > 0L) (nowMillis - partnerServerTs).coerceAtLeast(0L) else Long.MAX_VALUE
+                        val isPartnerOnline = partnerServerTs > 0L && diffMs <= 45_000L
+
+                        val partnerSyncLabel = remember(partnerServerTs, nowMillis / 10_000L) {
+                            if (partnerServerTs <= 0L) {
+                                "нет данных о связи"
+                            } else {
+                                val exactTime = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(partnerServerTs))
+                                val exactDateTime = SimpleDateFormat("dd.MM в HH:mm", Locale.getDefault()).format(Date(partnerServerTs))
+                                val minsAgo = diffMs / 60_000L
+                                val hoursAgo = minsAgo / 60L
+                                when {
+                                    diffMs <= 45_000L -> "в сети • обн. $exactTime"
+                                    minsAgo < 1L -> "обн. < 1 мин. назад ($exactTime)"
+                                    minsAgo < 60L -> "обн. $minsAgo мин. назад ($exactTime)"
+                                    hoursAgo < 24L -> "был(а) в $exactTime"
+                                    else -> "был(а) $exactDateTime"
+                                }
                             }
+                        }
+
+                        val mySyncLabel = remember(myLastSyncSuccessAt, nowMillis / 10_000L) {
+                            if (myLastSyncSuccessAt <= 0L) {
+                                "ожидание синхронизации..."
+                            } else {
+                                val myTime = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(myLastSyncSuccessAt))
+                                val myDiff = (nowMillis - myLastSyncSuccessAt).coerceAtLeast(0L)
+                                if (myDiff > 25_000L) "нет связи • посл. $myTime" else "Моё обн.: $myTime"
+                            }
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Баланс: $totalBalanceRub ₽",
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.titleLarge
+                            )
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Box(
                                     modifier = Modifier
                                         .size(8.dp)
                                         .clip(CircleShape)
-                                        .background(
-                                            if (isPartnerOnline) Color(0xFF2E7D32)
-                                            else MaterialTheme.colorScheme.outline
-                                        )
+                                        .background(if (isPartnerOnline) Color(0xFF2E7D32) else MaterialTheme.colorScheme.outline)
                                 )
                                 Text(
-                                    text = if (isPartnerOnline) "$partnerName в сети" else "$partnerName не в сети",
+                                    text = "$partnerName: $partnerSyncLabel",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = if (isPartnerOnline) Color(0xFF2E7D32) else MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (isPartnerOnline) Color(0xFF2E7D32) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
                                 )
-                                if (partnerBattery != null) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (partnerBattery <= 15) Icons.Rounded.BatteryAlert else Icons.Rounded.BatteryChargingFull,
-                                            contentDescription = null,
-                                            tint = if (partnerBattery <= 15) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                        Text(
-                                            text = "$partnerBattery%",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (partnerBattery <= 15) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
+                                if (partnerBattery != null && partnerServerTs > 0L) {
+                                    Icon(
+                                        imageVector = if (partnerBattery <= 15) Icons.Rounded.BatteryAlert else Icons.Rounded.BatteryChargingFull,
+                                        contentDescription = null,
+                                        tint = if (partnerBattery <= 15) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "$partnerBattery%",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (partnerBattery <= 15) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
+                            Text(
+                                text = mySyncLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (myLastSyncSuccessAt > 0L && (nowMillis - myLastSyncSuccessAt) > 25_000L) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1
+                            )
                         }
                     },
                     actions = {
