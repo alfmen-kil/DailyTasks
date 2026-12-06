@@ -41,8 +41,8 @@ val LocalTaskStatusColors = staticCompositionLocalOf {
         doneBg = Color(0xFFE8F5E9),
         doneContainer = Color(0xFFE8F5E9),
         doneAccent = Color(0xFF2E7D32),
-        myBubbleBg = Color(0xFFE3F2FD),
-        partnerBubbleBg = Color(0xFFF3E5F5)
+        myBubbleBg = Color(0xFFDFF3E9),
+        partnerBubbleBg = Color(0xFFEBEFEF)
     )
 }
 
