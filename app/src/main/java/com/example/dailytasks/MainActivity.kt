@@ -125,6 +125,7 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        androidx.activity.enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         ensureTimerNotificationChannel(this)
         startSyncForegroundService(this)
