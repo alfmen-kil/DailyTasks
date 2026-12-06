@@ -2066,145 +2066,144 @@ fun TaskCard(
     isTimerRunning: Boolean = false,
     timerText: String? = null,
     onClick: () -> Unit
-) {
-    val targetBg = when {
-        hasReportForReview -> TaskStatusColors.reviewBg()
-        isGolden && !isDone && !isSkipped -> TaskStatusColors.goldenBgStart()
-        isSkipped -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-        isTimerRunning -> TaskStatusColors.runningBg()
-        isDone -> TaskStatusColors.doneBg()
-        else -> MaterialTheme.colorScheme.surface
-    }
-    val animatedBg by animateColorAsState(targetValue = targetBg, label = "card_bg")
-
-    val targetBorder = when {
-        hasReportForReview -> TaskStatusColors.reviewAccent()
-        isGolden && !isDone && !isSkipped -> TaskStatusColors.goldenAccent()
-        isSkipped -> MaterialTheme.colorScheme.outlineVariant
-        isTimerRunning -> TaskStatusColors.runningAccent()
-        isDone -> TaskStatusColors.doneAccent()
-        else -> MaterialTheme.colorScheme.outlineVariant
-    }
-    val animatedBorder by animateColorAsState(targetValue = targetBorder, label = "card_border")
-
-    val badgeColor = when {
-        hasReportForReview -> TaskStatusColors.reviewAccent()
-        isGolden && !isDone && !isSkipped -> TaskStatusColors.goldenAccent()
-        isSkipped -> MaterialTheme.colorScheme.onSurfaceVariant
-        isTimerRunning -> TaskStatusColors.runningAccent()
-        isDone -> TaskStatusColors.doneAccent()
-        else -> MaterialTheme.colorScheme.primary
-    }
-
-    val contentColor = if (isSkipped) {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    } else {
-        MaterialTheme.colorScheme.onSurface
-    }
-
-    val statusIcon = when {
-        hasReportForReview -> Icons.Rounded.RateReview
-        isGolden && !isDone && !isSkipped -> Icons.Rounded.Star
-        isTimerRunning -> Icons.Rounded.Schedule
-        isDone -> Icons.Rounded.CheckCircle
-        isReportCard -> Icons.Rounded.Assignment
-        else -> null
-    }
-
-    val cardShape = RoundedCornerShape(16.dp)
-    val goldenGradient = if (isGolden && !isDone && !isSkipped) {
-        Brush.horizontalGradient(
-            listOf(TaskStatusColors.goldenBgStart(), TaskStatusColors.goldenBgEnd())
-        )
-    } else null
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(cardShape)
-            .clickable(enabled = !isSkipped) { onClick() },
-        shape = cardShape,
-        border = BorderStroke(if (isGolden || hasReportForReview || isTimerRunning) 1.5.dp else 1.dp, animatedBorder),
-        colors = CardDefaults.cardColors(
-            containerColor = if (goldenGradient != null) Color.Transparent else animatedBg
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (isSkipped) 0.dp else 2.dp)
     ) {
-        Row(
+        val targetBg = when {
+            hasReportForReview -> TaskStatusColors.reviewBg()
+            isGolden && !isDone && !isSkipped -> TaskStatusColors.goldenBgStart()
+            isSkipped -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+            isTimerRunning -> TaskStatusColors.runningBg()
+            isDone -> TaskStatusColors.doneBg()
+            else -> MaterialTheme.colorScheme.surface
+        }
+        val animatedBg by animateColorAsState(targetValue = targetBg, label = "card_bg")
+    
+        val targetBorder = when {
+            hasReportForReview -> TaskStatusColors.reviewAccent()
+            isGolden && !isDone && !isSkipped -> TaskStatusColors.goldenAccent()
+            isSkipped -> MaterialTheme.colorScheme.outlineVariant
+            isTimerRunning -> TaskStatusColors.runningAccent()
+            isDone -> TaskStatusColors.doneAccent()
+            else -> MaterialTheme.colorScheme.outlineVariant
+        }
+        val animatedBorder by animateColorAsState(targetValue = targetBorder, label = "card_border")
+    
+        val badgeColor = when {
+            hasReportForReview -> TaskStatusColors.reviewAccent()
+            isGolden && !isDone && !isSkipped -> TaskStatusColors.goldenAccent()
+            isSkipped -> MaterialTheme.colorScheme.onSurfaceVariant
+            isTimerRunning -> TaskStatusColors.runningAccent()
+            isDone -> TaskStatusColors.doneAccent()
+            else -> MaterialTheme.colorScheme.primary
+        }
+    
+        val contentColor = if (isSkipped) {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        }
+    
+        val statusIcon = when {
+            hasReportForReview -> Icons.Rounded.RateReview
+            isGolden && !isDone && !isSkipped -> Icons.Rounded.Star
+            isTimerRunning -> Icons.Rounded.Schedule
+            isDone -> Icons.Rounded.CheckCircle
+            isReportCard -> Icons.Rounded.Assignment
+            else -> null
+        }
+    
+        val cardShape = RoundedCornerShape(16.dp)
+        val goldenGradient = if (isGolden && !isDone && !isSkipped) {
+            Brush.horizontalGradient(
+                listOf(TaskStatusColors.goldenBgStart(), TaskStatusColors.goldenBgEnd())
+            )
+        } else null
+    
+        Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (goldenGradient != null) Modifier.background(goldenGradient) else Modifier)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .clip(cardShape)
+                .clickable(enabled = !isSkipped) { onClick() },
+            shape = cardShape,
+            border = BorderStroke(if (isGolden || hasReportForReview || isTimerRunning) 1.5.dp else 1.dp, animatedBorder),
+            colors = CardDefaults.cardColors(
+                containerColor = if (goldenGradient != null) Color.Transparent else animatedBg
+            ),
+            elevation = CardDefaults.cardElevation(defaultElevation = if (isSkipped) 0.dp else 2.dp)
         ) {
-            if (statusIcon != null && !isSkipped) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(badgeColor.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = statusIcon,
-                        contentDescription = null,
-                        tint = badgeColor,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-            }
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = if (isGolden || hasReportForReview) FontWeight.Bold else FontWeight.SemiBold,
-                    color = contentColor
-                )
-                if (groupName.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = groupName,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.width(12.dp))
-
-            Column(horizontalAlignment = Alignment.End) {
-                if (timerText != null && !isSkipped) {
-                    Text(
-                        text = timerText,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = badgeColor
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (timerText == null && !isDone && !isSkipped) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (goldenGradient != null) Modifier.background(goldenGradient) else Modifier)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                if (statusIcon != null && !isSkipped) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(badgeColor.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = "Запустить",
+                            imageVector = statusIcon,
+                            contentDescription = null,
                             tint = badgeColor,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(20.dp)
                         )
-                        Spacer(modifier = Modifier.width(2.dp))
                     }
+                    Spacer(modifier = Modifier.width(12.dp))
+                }
+    
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (isSkipped) "Пропущено" else priceLabel,
+                        text = title,
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = badgeColor
+                        fontWeight = if (isGolden || hasReportForReview) FontWeight.Bold else FontWeight.SemiBold,
+                        color = contentColor
                     )
+                    if (groupName.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = groupName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+    
+                Spacer(modifier = Modifier.width(12.dp))
+    
+                Column(horizontalAlignment = Alignment.End) {
+                    if (timerText != null && !isSkipped) {
+                        Text(
+                            text = timerText,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = badgeColor
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                    }
+    
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (timerText == null && !isDone && !isSkipped) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = "Запустить",
+                                tint = badgeColor,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(2.dp))
+                        }
+                        Text(
+                            text = if (isSkipped) "Пропущено" else priceLabel,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = badgeColor
+                        )
+                    }
                 }
             }
         }
     }
-}
-}
