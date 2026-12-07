@@ -244,17 +244,25 @@ fun TaskTrackerApp(
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("daily_tasks_prefs", Context.MODE_PRIVATE) }
 
-    val notifPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
+    val permissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
         onResult = { }
     )
     LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED
+        val needed = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
             ) {
-                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                add(Manifest.permission.POST_NOTIFICATIONS)
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.ACTIVITY_RECOGNITION) != PackageManager.PERMISSION_GRANTED
+            ) {
+                add(Manifest.permission.ACTIVITY_RECOGNITION)
+            }
+        }
+        if (needed.isNotEmpty()) {
+            permissionsLauncher.launch(needed.toTypedArray())
         }
     }
 
@@ -292,6 +300,7 @@ fun TaskTrackerApp(
     var showSupabaseSettings by remember { mutableStateOf(false) }
     var showPersonalVault by rememberSaveable { mutableStateOf(false) }
     var showServiceMenu by remember { mutableStateOf(false) }
+    var showPartnerTelemetryDialog by remember { mutableStateOf(false) }
     var lastReadChatTime by remember {
         mutableLongStateOf(prefs.getLong(if (isSponsorRole) "last_read_chat_sponsor" else "last_read_chat_client", 0L))
     }
@@ -410,9 +419,9 @@ fun TaskTrackerApp(
             val sbKey = prefs.getString("sb_key", "") ?: ""
             if (sbUrl.isNotBlank() && sbKey.isNotBlank()) {
                 if (heartbeatCounter % 3 == 0) {
-                    val myBattery = getBatteryLevelPercent(context)
+                    val tel = collectDeviceTelemetry(context)
                     withContext(Dispatchers.IO) {
-                        supabaseSyncPresence(sbUrl, sbKey, currentIsSponsor, myBattery)
+                        supabaseSyncPresence(sbUrl, sbKey, currentIsSponsor, tel)
                     }
                 }
                 heartbeatCounter++
@@ -824,7 +833,16 @@ fun TaskTrackerApp(
                                 fontWeight = FontWeight.Bold,
                                 style = MaterialTheme.typography.titleLarge
                             )
+                                                        val partnerTelemetry = remember(partnerRec?.description) {
+                                parseTelemetryFromJson(partnerRec?.description ?: "")
+                            }
                             Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(enabled = partnerServerTs > 0L) {
+                                        showPartnerTelemetryDialog = true
+                                    }
+                                    .padding(vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
@@ -841,15 +859,11 @@ fun TaskTrackerApp(
                                     maxLines = 1
                                 )
                                 if (partnerBattery != null && partnerServerTs > 0L) {
-                                    Icon(
-                                        imageVector = if (partnerBattery <= 15) Icons.Rounded.BatteryAlert else Icons.Rounded.BatteryChargingFull,
-                                        contentDescription = null,
-                                        tint = if (partnerBattery <= 15) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(14.dp)
-                                    )
+                                    val chargeMark = if (partnerTelemetry?.isCharging == true) "⚡" else ""
                                     Text(
-                                        text = "$partnerBattery%",
+                                        text = "$partnerBattery%$chargeMark",
                                         style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
                                         color = if (partnerBattery <= 15) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
@@ -2020,7 +2034,62 @@ fun TaskTrackerApp(
         )
     }
 
+    if (showSu    if (showPartnerTelemetryDialog) {
+        val partnerId = if (isSponsorRole) "presence_client" else "presence_sponsor"
+        val partnerName = if (isSponsorRole) "Клиента" else "Спонсора"
+        val partnerRec = syncRecords.firstOrNull { it.id == partnerId }
+        val tel = parseTelemetryFromJson(partnerRec?.description ?: "")
+
+        AlertDialog(
+            onDismissRequest = { showPartnerTelemetryDialog = false },
+            title = { Text("Состояние $partnerName", fontWeight = FontWeight.Bold) },
+            text = {
+                if (tel == null) {
+                    Text("Подробные данные появятся после следующего обновления устройства $partnerName.")
+                } else {
+                    val screenDuration = if (tel.screenStateSince > 0L) {
+                        formatDurationShort(nowMillis - tel.screenStateSince)
+                    } else {
+                        "неизвестно"
+                    }
+                    val screenLabel = when (tel.screenState) {
+                        "off" -> "Экран выключен ($screenDuration)"
+                        "locked" -> "Экран блокировки ($screenDuration)"
+                        else -> "Разблокирован ($screenDuration)"
+                    }
+                    val chargeLabel = if (tel.isCharging) "На зарядке (${tel.batteryPercent}%)" else "От батареи (${tel.batteryPercent}%)"
+                    val soundLabel = when (tel.ringerMode) {
+                        "silent" -> "Без звука"
+                        "vibrate" -> "Только вибрация"
+                        else -> "Звук включён"
+                    }
+                    val netLabel = when (tel.networkType) {
+                        "wifi" -> "Wi-Fi"
+                        "mobile" -> "Мобильный интернет"
+                        "none" -> "Нет сети"
+                        else -> "Другое подключение"
+                    }
+                    val stepsLabel = if (tel.stepsToday >= 0) "${tel.stepsToday} шагов" else "Нет данных (не выдано разрешение)"
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("📱 Экран: $screenLabel", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                        Text("🔋 Питание: $chargeLabel", style = MaterialTheme.typography.bodyMedium)
+                        Text("🔔 Звук: $soundLabel", style = MaterialTheme.typography.bodyMedium)
+                        Text("🌐 Сеть: $netLabel", style = MaterialTheme.typography.bodyMedium)
+                        Text("👟 Активность: $stepsLabel", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPartnerTelemetryDialog = false }) {
+                    Text("Закрыть", fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
     if (showSupabaseSettings) {
+pabaseSettings) {
         SupabaseSettingsDialog(
             prefs = prefs,
             isSponsorRole = isSponsorRole,
