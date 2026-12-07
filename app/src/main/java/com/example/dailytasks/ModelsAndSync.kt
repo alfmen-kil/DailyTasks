@@ -841,14 +841,25 @@ fun supabaseSyncChatRead(rawUrl: String, rawKey: String, isSponsor: Boolean, rea
     }
 }
 
-fun supabaseSyncPresence(rawUrl: String, rawKey: String, isSponsor: Boolean, batteryPercent: Int) {
+fun supabaseSyncPresence(rawUrl: String, rawKey: String, isSponsor: Boolean, telemetry: DeviceTelemetry) {
     if (rawUrl.isBlank() || rawKey.isBlank()) return
     val docId = if (isSponsor) "presence_sponsor" else "presence_client"
     val roleTitle = if (isSponsor) "Спонсор" else "Клиент"
     val now = System.currentTimeMillis()
+    val jsonDesc = JSONObject().apply {
+        put("bat", telemetry.batteryPercent)
+        put("chg", telemetry.isCharging)
+        put("scr", telemetry.screenState)
+        put("scr_ts", telemetry.screenStateSince)
+        put("snd", telemetry.ringerMode)
+        put("net", telemetry.networkType)
+        put("stp", telemetry.stepsToday)
+    }.toString()
+
     val updates = JSONObject()
-        .put("reward_rub", batteryPercent)
+        .put("reward_rub", telemetry.batteryPercent)
         .put("title", roleTitle)
+        .put("description", jsonDesc)
         .put("created_at", now)
     val patched = supabasePatchRecord(rawUrl, rawKey, docId, updates)
     if (!patched) {
@@ -859,8 +870,8 @@ fun supabaseSyncPresence(rawUrl: String, rawKey: String, isSponsor: Boolean, bat
                 id = docId,
                 itemType = "presence",
                 title = roleTitle,
-                description = "Статус устройства",
-                rewardRub = batteryPercent,
+                description = jsonDesc,
+                rewardRub = telemetry.batteryPercent,
                 timerOptions = "",
                 expectsLocation = false,
                 isScheduled = false,
@@ -876,6 +887,7 @@ fun supabaseSyncPresence(rawUrl: String, rawKey: String, isSponsor: Boolean, bat
         )
     }
 }
+
 
 fun supabaseClearRemoteTasks(rawUrl: String, rawKey: String, keepSyncIds: Set<String> = emptySet()): Boolean {
     if (rawUrl.isBlank() || rawKey.isBlank()) return false
@@ -935,12 +947,14 @@ fun supabaseUploadPhoto(context: Context, rawUrl: String, rawKey: String, imageU
     }
 }
 
-class SyncForegroundService : Service() {
+class SyncForegroundService : Service(), android.hardware.SensorEventListener {
     private val serviceScope = CoroutineScope(
         SupervisorJob() + Dispatchers.IO
     )
     private var serviceJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var screenReceiver: BroadcastReceiver? = null
+    private var sensorManager: android.hardware.SensorManager? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -954,7 +968,68 @@ class SyncForegroundService : Service() {
             setReferenceCounted(false)
             acquire()
         }
+
+        val filter = android.content.IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        screenReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context, intent: Intent) {
+                val newState = when (intent.action) {
+                    Intent.ACTION_SCREEN_OFF -> "off"
+                    Intent.ACTION_SCREEN_ON -> "locked"
+                    Intent.ACTION_USER_PRESENT -> "unlocked"
+                    else -> return
+                }
+                updateStoredScreenState(ctx, newState)
+                val prefs = ctx.getSharedPreferences("daily_tasks_prefs", Context.MODE_PRIVATE)
+                val sbUrl = prefs.getString("sb_url", "") ?: ""
+                val sbKey = prefs.getString("sb_key", "") ?: ""
+                val isSponsor = prefs.getBoolean("is_sponsor_role", false)
+                if (sbUrl.isNotBlank() && sbKey.isNotBlank()) {
+                    serviceScope.launch {
+                        val tel = collectDeviceTelemetry(ctx)
+                        supabaseSyncPresence(sbUrl, sbKey, isSponsor, tel)
+                    }
+                }
+            }
+        }
+        registerReceiver(screenReceiver, filter)
+
+        try {
+            sensorManager = getSystemService(Context.SENSOR_SERVICE) as? android.hardware.SensorManager
+            val stepSensor = sensorManager?.getDefaultSensor(android.hardware.Sensor.TYPE_STEP_COUNTER)
+            if (stepSensor != null) {
+                sensorManager?.registerListener(this, stepSensor, android.hardware.SensorManager.SENSOR_DELAY_NORMAL)
+            }
+        } catch (_: Exception) {
+        }
     }
+
+    override fun onSensorChanged(event: android.hardware.SensorEvent?) {
+        if (event?.sensor?.type == android.hardware.Sensor.TYPE_STEP_COUNTER) {
+            val totalSinceBoot = event.values.firstOrNull()?.toInt() ?: return
+            val prefs = getSharedPreferences("daily_tasks_prefs", Context.MODE_PRIVATE)
+            val todayKey = getTodayDateKey()
+            val savedDate = prefs.getString("steps_date_key", "")
+            var baseline = prefs.getInt("steps_boot_baseline", -1)
+            if (savedDate != todayKey || baseline < 0 || totalSinceBoot < baseline) {
+                baseline = totalSinceBoot
+                prefs.edit()
+                    .putString("steps_date_key", todayKey)
+                    .putInt("steps_boot_baseline", baseline)
+                    .putInt("steps_today_count", 0)
+                    .apply()
+            } else {
+                val stepsToday = (totalSinceBoot - baseline).coerceAtLeast(0)
+                prefs.edit().putInt("steps_today_count", stepsToday).apply()
+            }
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: android.hardware.Sensor?, accuracy: Int) {}
+
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForegroundNotification()
@@ -1037,8 +1112,8 @@ class SyncForegroundService : Service() {
 
                 if (sbUrl.isNotBlank() && sbKey.isNotBlank()) {
                     if (heartbeatCounter % 2 == 0) {
-                        val myBattery = getBatteryLevelPercent(this@SyncForegroundService)
-                        supabaseSyncPresence(sbUrl, sbKey, isSponsor, myBattery)
+                        val tel = collectDeviceTelemetry(this@SyncForegroundService)
+                        supabaseSyncPresence(sbUrl, sbKey, isSponsor, tel)
                     }
                     heartbeatCounter++
 
@@ -1168,6 +1243,11 @@ class SyncForegroundService : Service() {
 
     override fun onDestroy() {
         serviceJob?.cancel()
+        try {
+            screenReceiver?.let { unregisterReceiver(it) }
+            sensorManager?.unregisterListener(this)
+        } catch (_: Exception) {
+        }
         if (wakeLock?.isHeld == true) {
             wakeLock?.release()
         }
@@ -1430,8 +1510,124 @@ fun loadOrInitAllTasks(context: Context, prefs: SharedPreferences): List<TaskIte
         emptyList()
     }
 
-    val initialList = parseTasksFromLines(personalLines, isRemote = false) +
+        val initialList = parseTasksFromLines(personalLines, isRemote = false) +
         parseTasksFromLines(remoteLines, isRemote = true)
     saveAllTasks(prefs, initialList)
     return initialList
 }
+
+data class DeviceTelemetry(
+    val batteryPercent: Int = 100,
+    val isCharging: Boolean = false,
+    val screenState: String = "unlocked",
+    val screenStateSince: Long = 0L,
+    val ringerMode: String = "normal",
+    val networkType: String = "unknown",
+    val stepsToday: Int = -1
+)
+
+fun updateStoredScreenState(context: Context, newState: String) {
+    val prefs = context.getSharedPreferences("daily_tasks_prefs", Context.MODE_PRIVATE)
+    val prevState = prefs.getString("telemetry_screen_state", "")
+    if (prevState != newState) {
+        prefs.edit()
+            .putString("telemetry_screen_state", newState)
+            .putLong("telemetry_screen_since", System.currentTimeMillis())
+            .apply()
+    }
+}
+
+fun collectDeviceTelemetry(context: Context): DeviceTelemetry {
+    val prefs = context.getSharedPreferences("daily_tasks_prefs", Context.MODE_PRIVATE)
+
+    val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+    val battery = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.coerceIn(0, 100) ?: 100
+    val batteryIntent = context.registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+    val plugged = batteryIntent?.getIntExtra(Intent.EXTRA_PLUGGED, 0) ?: 0
+    val isCharging = plugged != 0
+
+    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+    val isInteractive = pm?.isInteractive ?: true
+    val isLocked = km?.isKeyguardLocked ?: false
+
+    val actualScreenState = when {
+        !isInteractive -> "off"
+        isLocked -> "locked"
+        else -> "unlocked"
+    }
+    val savedState = prefs.getString("telemetry_screen_state", "")
+    var savedSince = prefs.getLong("telemetry_screen_since", 0L)
+    if (savedState != actualScreenState || savedSince <= 0L) {
+        savedSince = System.currentTimeMillis()
+        prefs.edit()
+            .putString("telemetry_screen_state", actualScreenState)
+            .putLong("telemetry_screen_since", savedSince)
+            .apply()
+    }
+
+    val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+    val ringerMode = when (am?.ringerMode) {
+        android.media.AudioManager.RINGER_MODE_SILENT -> "silent"
+        android.media.AudioManager.RINGER_MODE_VIBRATE -> "vibrate"
+        else -> "normal"
+    }
+
+    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+    val networkType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+        when {
+            caps == null -> "none"
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "mobile"
+            else -> "other"
+        }
+    } else {
+        "other"
+    }
+
+    val todayKey = getTodayDateKey()
+    val savedStepsDate = prefs.getString("steps_date_key", "")
+    val stepsToday = if (savedStepsDate == todayKey) prefs.getInt("steps_today_count", -1) else -1
+
+    return DeviceTelemetry(
+        batteryPercent = battery,
+        isCharging = isCharging,
+        screenState = actualScreenState,
+        screenStateSince = savedSince,
+        ringerMode = ringerMode,
+        networkType = networkType,
+        stepsToday = stepsToday
+    )
+}
+
+fun parseTelemetryFromJson(rawDesc: String): DeviceTelemetry? {
+    if (!rawDesc.trim().startsWith("{")) return null
+    return try {
+        val obj = JSONObject(rawDesc)
+        DeviceTelemetry(
+            batteryPercent = obj.optInt("bat", 100),
+            isCharging = obj.optBoolean("chg", false),
+            screenState = obj.optString("scr", "unlocked"),
+            screenStateSince = obj.optLong("scr_ts", 0L),
+            ringerMode = obj.optString("snd", "normal"),
+            networkType = obj.optString("net", "unknown"),
+            stepsToday = obj.optInt("stp", -1)
+        )
+    } catch (_: Exception) {
+        null
+    }
+}
+
+fun formatDurationShort(durationMs: Long): String {
+    val totalMins = (durationMs.coerceAtLeast(0L)) / 60_000L
+    val hours = totalMins / 60L
+    val mins = totalMins % 60L
+    return when {
+        totalMins < 1L -> "< 1 мин."
+        hours == 0L -> "$mins мин."
+        mins == 0L -> "$hours ч."
+        else -> "$hours ч. $mins мин."
+    }
+}
+
