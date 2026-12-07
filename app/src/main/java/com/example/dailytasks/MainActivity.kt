@@ -2034,7 +2034,7 @@ fun TaskTrackerApp(
         )
     }
 
-    if (showSu    if (showPartnerTelemetryDialog) {
+    if (showPartnerTelemetryDialog) {
         val partnerId = if (isSponsorRole) "presence_client" else "presence_sponsor"
         val partnerName = if (isSponsorRole) "Клиента" else "Спонсора"
         val partnerRec = syncRecords.firstOrNull { it.id == partnerId }
@@ -2089,7 +2089,6 @@ fun TaskTrackerApp(
     }
 
     if (showSupabaseSettings) {
-pabaseSettings) {
         SupabaseSettingsDialog(
             prefs = prefs,
             isSponsorRole = isSponsorRole,
