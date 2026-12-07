@@ -951,7 +951,6 @@ fun TaskTrackerApp(
                                         )
                                     }
                                )
-                            }
                         }
                     }
                 }
