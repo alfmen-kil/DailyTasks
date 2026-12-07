@@ -1543,7 +1543,7 @@ fun collectDeviceTelemetry(context: Context): DeviceTelemetry {
     val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
     val battery = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.coerceIn(0, 100) ?: 100
     val batteryIntent = context.registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-    val plugged = batteryIntent?.getIntExtra(Intent.EXTRA_PLUGGED, 0) ?: 0
+    val plugged = batteryIntent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
     val isCharging = plugged != 0
 
     val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
