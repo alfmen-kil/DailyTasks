@@ -38,7 +38,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -785,109 +788,65 @@ fun TaskTrackerApp(
         label = "day_progress"
     )
 
-    Scaffold(
+        Scaffold(
         topBar = {
-            Column {
-                TopAppBar(
-                    title = {
-                        val partnerId = if (isSponsorRole) "presence_client" else "presence_sponsor"
-                        val partnerName = if (isSponsorRole) "Клиент" else "Спонсор"
-                        val partnerRec = syncRecords.firstOrNull { it.id == partnerId }
-                        val partnerServerTs = partnerRec?.createdAt ?: 0L
-                        val partnerBattery = partnerRec?.rewardRub
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(top = 8.dp)
+            ) {
+                val clientRec = syncRecords.firstOrNull { it.id == "presence_client" }
+                val sponsorRec = syncRecords.firstOrNull { it.id == "presence_sponsor" }
 
-                        val diffMs = if (partnerServerTs > 0L) (nowMillis - partnerServerTs).coerceAtLeast(0L) else Long.MAX_VALUE
-                        val isPartnerOnline = partnerServerTs > 0L && diffMs <= 45_000L
+                val clientTs = if (!isSponsorRole && myLastSyncSuccessAt > (clientRec?.createdAt ?: 0L)) {
+                    myLastSyncSuccessAt
+                } else {
+                    clientRec?.createdAt ?: 0L
+                }
+                val sponsorTs = if (isSponsorRole && myLastSyncSuccessAt > (sponsorRec?.createdAt ?: 0L)) {
+                    myLastSyncSuccessAt
+                } else {
+                    sponsorRec?.createdAt ?: 0L
+                }
 
-                        val partnerSyncLabel = remember(partnerServerTs, nowMillis / 10_000L) {
-                            if (partnerServerTs <= 0L) {
-                                "нет данных о связи"
-                            } else {
-                                val exactTime = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(partnerServerTs))
-                                val exactDateTime = SimpleDateFormat("dd.MM в HH:mm", Locale.getDefault()).format(Date(partnerServerTs))
-                                val minsAgo = diffMs / 60_000L
-                                val hoursAgo = minsAgo / 60L
-                                when {
-                                    diffMs <= 45_000L -> "в сети • обн. $exactTime"
-                                    minsAgo < 1L -> "обн. < 1 мин. назад ($exactTime)"
-                                    minsAgo < 60L -> "обн. $minsAgo мин. назад ($exactTime)"
-                                    hoursAgo < 24L -> "был(а) в $exactTime"
-                                    else -> "был(а) $exactDateTime"
-                                }
-                            }
+                val isClientOnline = clientTs > 0L && (nowMillis - clientTs) <= 45_000L
+                val isSponsorOnline = sponsorTs > 0L && (nowMillis - sponsorTs) <= 45_000L
+
+                val clientTimeText = remember(clientTs) {
+                    if (clientTs <= 0L) "—" else SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(clientTs))
+                }
+                val sponsorTimeText = remember(sponsorTs) {
+                    if (sponsorTs <= 0L) "—" else SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(sponsorTs))
+                }
+
+                val clientTelemetry = remember(clientRec?.description) {
+                    parseTelemetryFromJson(clientRec?.description ?: "")
+                }
+                val sponsorTelemetry = remember(sponsorRec?.description) {
+                    parseTelemetryFromJson(sponsorRec?.description ?: "")
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Баланс: $totalBalanceRub ₽",
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.headlineSmall
+                    )
+
+                    Box {
+                        TextButton(onClick = { showServiceMenu = true }) {
+                            Icon(Icons.Rounded.MoreVert, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Сервис", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyLarge)
                         }
-
-                        val mySyncLabel = remember(myLastSyncSuccessAt, nowMillis / 10_000L) {
-                            if (myLastSyncSuccessAt <= 0L) {
-                                "ожидание синхронизации..."
-                            } else {
-                                val myTime = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(myLastSyncSuccessAt))
-                                val myDiff = (nowMillis - myLastSyncSuccessAt).coerceAtLeast(0L)
-                                if (myDiff > 25_000L) "нет связи • посл. $myTime" else "Моё обн.: $myTime"
-                            }
-                        }
-
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "Баланс: $totalBalanceRub ₽",
-                                fontWeight = FontWeight.Bold,
-                                style = MaterialTheme.typography.titleLarge
-                            )
-                                                        val partnerTelemetry = remember(partnerRec?.description) {
-                                parseTelemetryFromJson(partnerRec?.description ?: "")
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable(enabled = partnerServerTs > 0L) {
-                                        showPartnerTelemetryDialog = true
-                                    }
-                                    .padding(vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(if (isPartnerOnline) Color(0xFF2E7D32) else MaterialTheme.colorScheme.outline)
-                                )
-                                Text(
-                                    text = "$partnerName: $partnerSyncLabel",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (isPartnerOnline) Color(0xFF2E7D32) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1
-                                )
-                                if (partnerBattery != null && partnerServerTs > 0L) {
-                                    val chargeMark = if (partnerTelemetry?.isCharging == true) "⚡" else ""
-                                    Text(
-                                        text = "$partnerBattery%$chargeMark",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (partnerBattery <= 15) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                            Text(
-                                text = mySyncLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (myLastSyncSuccessAt > 0L && (nowMillis - myLastSyncSuccessAt) > 25_000L) {
-                                    MaterialTheme.colorScheme.error
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                maxLines = 1
-                            )
-                        }
-                    },
-                    actions = {
-                        Box {
-                            TextButton(onClick = { showServiceMenu = true }) {
-                                Icon(Icons.Rounded.MoreVert, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Сервис", fontWeight = FontWeight.SemiBold)
-                            }
-                            DropdownMenu(
+                        DropdownMenu(
                                 expanded = showServiceMenu,
                                 onDismissRequest = { showServiceMenu = false }
                             ) {
@@ -991,11 +950,116 @@ fun TaskTrackerApp(
                                             }
                                         )
                                     }
+                               )
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // Плашка Клиента
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = isSponsorRole && clientTs > 0L) {
+                                showPartnerTelemetryDialog = true
+                            },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isClientOnline) Color(0xFF2E7D32) else MaterialTheme.colorScheme.outline)
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.Person,
+                                contentDescription = "Клиент",
+                                tint = if (isClientOnline) Color(0xFF2E7D32) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = clientTimeText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1
+                            )
+                            val cBat = clientRec?.rewardRub
+                            if (cBat != null && clientTs > 0L) {
+                                val cCharge = if (clientTelemetry?.isCharging == true) "⚡" else ""
+                                Text(
+                                    text = "$cBat%$cCharge",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (cBat <= 15) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
                                 )
                             }
                         }
                     }
-                )
+
+                    // Плашка Спонсора
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = !isSponsorRole && sponsorTs > 0L) {
+                                showPartnerTelemetryDialog = true
+                            },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isSponsorOnline) Color(0xFF2E7D32) else MaterialTheme.colorScheme.outline)
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.WorkspacePremium,
+                                contentDescription = "Спонсор",
+                                tint = if (isSponsorOnline) Color(0xFF2E7D32) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = sponsorTimeText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1
+                            )
+                            val sBat = sponsorRec?.rewardRub
+                            if (sBat != null && sponsorTs > 0L) {
+                                val sCharge = if (sponsorTelemetry?.isCharging == true) "⚡" else ""
+                                Text(
+                                    text = "$sBat%$sCharge",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (sBat <= 15) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
 
                 if (!isSponsorRole && totalDayCount > 0) {
                     Column(
