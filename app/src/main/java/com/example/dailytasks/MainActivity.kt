@@ -1749,17 +1749,22 @@ fun TaskTrackerApp(
                         }
                         if (!task.isGolden) {
                             OutlinedButton(
-                                onClick = {
-                                    skipTaskForToday(task.id)
-                                    taskForAction = null
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("Не сегодня")
-                            }
+                            onClick = { taskForAction = null },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Не сейчас")
                         }
-                    }
+                        OutlinedButton(
+                            onClick = {
+                                skipTaskForToday(task.id)
+                                taskForAction = null
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Не сегодня")
+                        }
                 }
             },
             confirmButton = {},
