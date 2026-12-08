@@ -231,42 +231,60 @@ fun SponsorTasksScreen(
         }
     }
 
+    fun uploadProofAndNotifyClient(taskId: String, fileUri: Uri, successToast: String) {
+        val sbUrl = prefs.getString("sb_url", "") ?: ""
+        val sbKey = prefs.getString("sb_key", "") ?: ""
+        if (sbUrl.isBlank() || sbKey.isBlank()) {
+            activeUploadTaskId = null
+            return
+        }
+        isUploading = true
+        records.find { it.id == taskId }?.let {
+            onRecordUpdated(it.copy(status = "uploading"))
+        }
+        MainScope().launch {
+            withContext(Dispatchers.IO) {
+                supabasePatchRecord(sbUrl, sbKey, taskId, JSONObject().put("status", "uploading"))
+            }
+            val uploadedUrl = withContext(Dispatchers.IO) {
+                supabaseUploadPhoto(context, sbUrl, sbKey, fileUri)
+            }
+            if (uploadedUrl != null) {
+                val ok = withContext(Dispatchers.IO) {
+                    supabasePatchRecord(
+                        sbUrl, sbKey, taskId,
+                        JSONObject().put("status", "submitted").put("photo_url", uploadedUrl)
+                    )
+                }
+                if (ok) {
+                    records.find { it.id == taskId }?.let {
+                        onRecordUpdated(it.copy(status = "submitted", photoUrl = uploadedUrl))
+                    }
+                    Toast.makeText(context, successToast, Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "Ошибка обновления статуса в Supabase", Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                withContext(Dispatchers.IO) {
+                    supabasePatchRecord(sbUrl, sbKey, taskId, JSONObject().put("status", "active"))
+                }
+                records.find { it.id == taskId }?.let {
+                    onRecordUpdated(it.copy(status = "active"))
+                }
+                Toast.makeText(context, "Ошибка загрузки фото в облако", Toast.LENGTH_SHORT).show()
+            }
+            isUploading = false
+            activeUploadTaskId = null
+        }
+    }
+
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success: Boolean ->
         val taskId = activeUploadTaskId
         val capturedUri = cameraImageUri
         if (success && taskId != null && capturedUri != null) {
-            val sbUrl = prefs.getString("sb_url", "") ?: ""
-            val sbKey = prefs.getString("sb_key", "") ?: ""
-            if (sbUrl.isNotBlank() && sbKey.isNotBlank()) {
-                isUploading = true
-                MainScope().launch {
-                    val uploadedUrl = withContext(Dispatchers.IO) {
-                        supabaseUploadPhoto(context, sbUrl, sbKey, capturedUri)
-                    }
-                    if (uploadedUrl != null) {
-                        val ok = withContext(Dispatchers.IO) {
-                            supabasePatchRecord(
-                                sbUrl, sbKey, taskId,
-                                JSONObject().put("status", "submitted").put("photo_url", uploadedUrl)
-                            )
-                        }
-                        if (ok) {
-                            records.find { it.id == taskId }?.let {
-                                onRecordUpdated(it.copy(status = "submitted", photoUrl = uploadedUrl))
-                            }
-                            Toast.makeText(context, "Фотоотчёт отправлен Клиенту!", Toast.LENGTH_SHORT).show()
-                        } else {
-                            Toast.makeText(context, "Ошибка обновления статуса в Supabase", Toast.LENGTH_SHORT).show()
-                        }
-                    } else {
-                        Toast.makeText(context, "Ошибка загрузки фото в облако", Toast.LENGTH_SHORT).show()
-                    }
-                    isUploading = false
-                    activeUploadTaskId = null
-                }
-            }
+            uploadProofAndNotifyClient(taskId, capturedUri, "Фотоотчёт отправлен Клиенту!")
         } else {
             activeUploadTaskId = null
         }
@@ -277,36 +295,7 @@ fun SponsorTasksScreen(
     ) { uri: Uri? ->
         val taskId = activeUploadTaskId
         if (uri != null && taskId != null) {
-            val sbUrl = prefs.getString("sb_url", "") ?: ""
-            val sbKey = prefs.getString("sb_key", "") ?: ""
-            if (sbUrl.isNotBlank() && sbKey.isNotBlank()) {
-                isUploading = true
-                MainScope().launch {
-                    val uploadedUrl = withContext(Dispatchers.IO) {
-                        supabaseUploadPhoto(context, sbUrl, sbKey, uri)
-                    }
-                    if (uploadedUrl != null) {
-                        val ok = withContext(Dispatchers.IO) {
-                            supabasePatchRecord(
-                                sbUrl, sbKey, taskId,
-                                JSONObject().put("status", "submitted").put("photo_url", uploadedUrl)
-                            )
-                        }
-                        if (ok) {
-                            records.find { it.id == taskId }?.let {
-                                onRecordUpdated(it.copy(status = "submitted", photoUrl = uploadedUrl))
-                            }
-                            Toast.makeText(context, "Файл из галереи отправлен Клиенту!", Toast.LENGTH_SHORT).show()
-                        } else {
-                            Toast.makeText(context, "Ошибка обновления статуса в Supabase", Toast.LENGTH_SHORT).show()
-                        }
-                    } else {
-                        Toast.makeText(context, "Ошибка загрузки файла в облако", Toast.LENGTH_SHORT).show()
-                    }
-                    isUploading = false
-                    activeUploadTaskId = null
-                }
-            }
+            uploadProofAndNotifyClient(taskId, uri, "Файл из галереи отправлен Клиенту!")
         } else {
             activeUploadTaskId = null
         }
@@ -317,7 +306,7 @@ fun SponsorTasksScreen(
         .sortedWith(
             compareByDescending<SyncRecord> { rec ->
                 val isTimeOver = rec.status == "active" && rec.timerEndAt > 0L && nowMillis >= rec.timerEndAt
-                rec.status == "active" && !isTimeOver
+                rec.status == "uploading" || (rec.status == "active" && !isTimeOver)
             }.thenByDescending { it.createdAt }
         )
 
@@ -336,8 +325,9 @@ fun SponsorTasksScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             items(remoteTasks, key = { it.id }) { rec ->
+                val isUploadingNow = rec.status == "uploading"
                 val isTimeOver = rec.status == "active" && rec.timerEndAt > 0L && nowMillis >= rec.timerEndAt
-                val isActive = rec.status == "active" && !isTimeOver
+                val isActive = isUploadingNow || (rec.status == "active" && !isTimeOver)
                 val remMs = (rec.timerEndAt - nowMillis).coerceAtLeast(0L)
 
                 LaunchedEffect(rec.id, isActive, rec.timerOptions) {
@@ -356,6 +346,7 @@ fun SponsorTasksScreen(
                 }
 
                 val statusLabel = when {
+                    isUploadingNow -> "Фото загружается (таймер остановлен)..."
                     rec.status == "expired" || isTimeOver -> "Просрочено (x2: +${rec.rewardRub * 2} ₽)"
                     rec.status == "active" -> {
                         if (rec.timerEndAt > 0L) {
