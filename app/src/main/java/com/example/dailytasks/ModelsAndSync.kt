@@ -93,7 +93,8 @@ data class TaskItem(
     val remotePhotoUrl: String? = null,
     val remoteLocationUrl: String? = null,
     val remoteCoordinatesText: String? = null,
-    val isRemoteSeen: Boolean = false
+    val isRemoteSeen: Boolean = false,
+    val isRemoteUploading: Boolean = false
 ) {
     val isReportTask: Boolean
         get() = isReportCard ||
@@ -116,7 +117,7 @@ data class TaskItem(
         get() = isReportTask && !isCompleted && (!remotePhotoUrl.isNullOrEmpty() || !remoteLocationUrl.isNullOrEmpty())
 
     val isWaitingForReport: Boolean
-        get() = isReportTask && !isCompleted && !hasReportForReview && (timerEndAt > 0L || !remoteSyncId.isNullOrBlank())
+    get() = isReportTask && !isCompleted && !hasReportForReview && (timerEndAt > 0L || isRemoteUploading || !remoteSyncId.isNullOrBlank())
 
     fun expectsLocation(): Boolean {
         val text = "$group $title $description".lowercase(Locale.getDefault())
@@ -496,6 +497,18 @@ class TimerAlertReceiver : BroadcastReceiver() {
                             saveAllTasks(prefs, updated)
                             return@launch
                         }
+                        if (serverRec != null && serverRec.status == "uploading") {
+                            val updated = allTasks.map {
+                                if (it.id == target.id) {
+                                    it.copy(
+                                        timerEndAt = 0L,
+                                        isRemoteUploading = true
+                                    )
+                                } else it
+                            }
+                            saveAllTasks(prefs, updated)
+                            return@launch
+                        }
                         if (serverRec != null && (serverRec.status == "submitted" || serverRec.status == "approved")) {
                             val updated = allTasks.map {
                                 if (it.id == target.id) {
@@ -688,7 +701,13 @@ fun supabasePatchRecord(rawUrl: String, rawKey: String, recordId: String, update
         if (arr.length() == 0) return false
         val mergedObj = arr.getJSONObject(0)
 
-        if (updates.optString("timer_options") == "seen" && mergedObj.optString("status") != "active") {
+        val currentServerStatus = mergedObj.optString("status")
+        if (updates.optString("timer_options") == "seen" && currentServerStatus != "active") {
+            return true
+        }
+        if (updates.optString("status") == "expired" &&
+            (currentServerStatus == "uploading" || currentServerStatus == "submitted" || currentServerStatus == "approved")
+        ) {
             return true
         }
 
@@ -1449,6 +1468,7 @@ fun saveAllTasks(prefs: SharedPreferences, tasks: List<TaskItem>) {
             put("remoteLocationUrl", t.remoteLocationUrl ?: JSONObject.NULL)
             put("remoteCoordinatesText", t.remoteCoordinatesText ?: JSONObject.NULL)
             put("isRemoteSeen", t.isRemoteSeen)
+            put("isRemoteUploading", t.isRemoteUploading)
         })
     }
     prefs.edit().putString("all_tasks_json_v5", arr.toString()).apply()
@@ -1491,6 +1511,7 @@ fun loadOrInitAllTasks(context: Context, prefs: SharedPreferences): List<TaskIte
                         remoteLocationUrl = if (obj.isNull("remoteLocationUrl")) null else obj.optString("remoteLocationUrl"),
                         remoteCoordinatesText = if (obj.isNull("remoteCoordinatesText")) null else obj.optString("remoteCoordinatesText"),
                         isRemoteSeen = obj.optBoolean("isRemoteSeen", false)
+                        isRemoteUploading = obj.optBoolean("isRemoteUploading", false)
                     )
                 )
             }
