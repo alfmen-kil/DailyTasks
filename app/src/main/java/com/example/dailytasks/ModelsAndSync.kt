@@ -1510,7 +1510,7 @@ fun loadOrInitAllTasks(context: Context, prefs: SharedPreferences): List<TaskIte
                         remotePhotoUrl = if (obj.isNull("remotePhotoUrl")) null else obj.optString("remotePhotoUrl"),
                         remoteLocationUrl = if (obj.isNull("remoteLocationUrl")) null else obj.optString("remoteLocationUrl"),
                         remoteCoordinatesText = if (obj.isNull("remoteCoordinatesText")) null else obj.optString("remoteCoordinatesText"),
-                        isRemoteSeen = obj.optBoolean("isRemoteSeen", false)
+                        isRemoteSeen = obj.optBoolean("isRemoteSeen", false),
                         isRemoteUploading = obj.optBoolean("isRemoteUploading", false)
                     )
                 )
