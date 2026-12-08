@@ -1779,6 +1779,7 @@ fun TaskTrackerApp(
                             Text("Не сегодня")
                         }
                     }
+                }
             },
             confirmButton = {},
             dismissButton = {}
