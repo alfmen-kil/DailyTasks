@@ -513,6 +513,25 @@ fun TaskTrackerApp(
                         }
                     }
 
+                    val uploadingRecs = records.filter { it.itemType == "remote_task" && it.status == "uploading" }
+                    for (uRec in uploadingRecs) {
+                        val targetTask = currentList.firstOrNull {
+                            it.remoteSyncId == uRec.id && !it.isCompleted && !it.hasReportForReview && (!it.isRemoteUploading || it.timerEndAt > 0L)
+                        }
+                        if (targetTask != null) {
+                            scheduleTaskTimerAlarm(context, targetTask, 0, 0, 0L)
+                            currentList = currentList.map {
+                                if (it.id == targetTask.id) {
+                                    it.copy(
+                                        timerEndAt = 0L,
+                                        isRemoteUploading = true
+                                    )
+                                } else it
+                            }
+                            listChanged = true
+                        }
+                    }
+
                     val submittedRecs = records.filter { it.itemType == "remote_task" && it.status == "submitted" }
                     for (sRec in submittedRecs) {
                         val targetTask = currentList.firstOrNull { it.remoteSyncId == sRec.id && !it.isCompleted && !it.hasReportForReview }
@@ -522,6 +541,7 @@ fun TaskTrackerApp(
                                 if (it.id == targetTask.id) {
                                     it.copy(
                                         timerEndAt = 0L,
+                                        isRemoteUploading = false,
                                         remotePhotoUrl = sRec.photoUrl.ifBlank { null },
                                         remoteLocationUrl = sRec.locationUrl.ifBlank { null },
                                         remoteCoordinatesText = sRec.coordinatesText.ifBlank { null }
@@ -1211,6 +1231,7 @@ fun TaskTrackerApp(
                             val seenMark = if (task.isReportTask && task.isRemoteSeen) " ✓✓" else ""
                             val activeTimerText = when {
                                 task.hasReportForReview -> "Проверить"
+                                task.isRemoteUploading -> "Фото загружается..."
                                 isTimerRunning -> {
                                     val totalSec = remainingTimerMs / 1000L
                                     val hrs = totalSec / 3600L
