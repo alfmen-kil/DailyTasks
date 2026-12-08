@@ -2235,7 +2235,6 @@ fun TaskTrackerApp(
             onClose = { showPersonalVault = false }
         )
     }
-}
 
 @Composable
 fun TaskCard(
