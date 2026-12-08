@@ -1768,14 +1768,6 @@ fun TaskTrackerApp(
                         ) {
                             Text("Не сейчас")
                         }
-                        if (!task.isGolden) {
-                            OutlinedButton(
-                            onClick = { taskForAction = null },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Не сейчас")
-                        }
                         OutlinedButton(
                             onClick = {
                                 skipTaskForToday(task.id)
@@ -1786,7 +1778,7 @@ fun TaskTrackerApp(
                         ) {
                             Text("Не сегодня")
                         }
-                }
+                    }
             },
             confirmButton = {},
             dismissButton = {}
@@ -2235,6 +2227,7 @@ fun TaskTrackerApp(
             onClose = { showPersonalVault = false }
         )
     }
+}
 
 @Composable
 fun TaskCard(
