@@ -2228,7 +2228,6 @@ fun TaskTrackerApp(
         )
     }
 }
-
 @Composable
 fun TaskCard(
     title: String,
